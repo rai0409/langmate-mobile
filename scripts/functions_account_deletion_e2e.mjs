@@ -571,3 +571,157 @@ assert.deepEqual((await avatar.exists()).slice(0, 1), [false]);
 assert.deepEqual((await survivor.exists()).slice(0, 1), [true]);
 await assert.rejects(getAuth().getUser(account.uid), { code: 'auth/user-not-found' });
 console.log('PASS Admin SDK Auth and Storage emulator cleanup');
+
+const { changeRequest } = await import('../functions/lib/accountDeletionLifecycle.js');
+const { initializeApp: clientApp, deleteApp } = await import('firebase/app');
+const {
+  getAuth: clientAuth,
+  connectAuthEmulator,
+  createUserWithEmailAndPassword,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+} = await import('firebase/auth');
+const { getFunctions, connectFunctionsEmulator, httpsCallable } =
+  await import('firebase/functions');
+const app = clientApp({ projectId, apiKey: 'emulator-only', appId: 'test' }, 'lifecycle');
+const authClient = clientAuth(app);
+connectAuthEmulator(authClient, 'http://' + process.env.FIREBASE_AUTH_EMULATOR_HOST, {
+  disableWarnings: true,
+});
+const fn = getFunctions(app, 'asia-northeast1');
+connectFunctionsEmulator(
+  fn,
+  '127.0.0.1',
+  Number(process.env.FUNCTIONS_EMULATOR_HOST?.split(':').pop() ?? 5001),
+);
+const submit = httpsCallable(fn, 'requestAccountDeletion');
+const cancel = httpsCallable(fn, 'cancelAccountDeletion');
+await assert.rejects(submit({ generation: null }), { code: 'functions/unauthenticated' });
+const email = 'lifecycle@example.test';
+const password = 'fixture-' + crypto.randomUUID();
+const { user } = await createUserWithEmailAndPassword(authClient, email, password);
+const ref = db.collection('accountDeletionRequests').doc(user.uid);
+await assert.rejects(submit({ uid: other, generation: null }), {
+  code: 'functions/permission-denied',
+});
+assert.equal((await ref.get()).exists, false);
+await assert.rejects(
+  reauthenticateWithCredential(user, EmailAuthProvider.credential(email, 'incorrect')),
+);
+assert.equal((await ref.get()).exists, false);
+await reauthenticateWithCredential(user, EmailAuthProvider.credential(email, password));
+await user.getIdToken(true);
+await assert.rejects(submit({ generation: null, scheduledFor: 0 }), {
+  code: 'functions/invalid-argument',
+});
+const start = Promise.withResolvers();
+const submits = [1, 2].map(async () => {
+  await start.promise;
+  return submit({ generation: null });
+});
+start.resolve();
+await Promise.all(submits);
+const firstRequest = await ref.get();
+assert.equal(firstRequest.get('status'), 'scheduled');
+assert.ok(firstRequest.createTime.isEqual(firstRequest.updateTime));
+const gen = firstRequest.get('requestGeneration');
+await submit({ generation: null });
+assert.ok((await ref.get()).updateTime.isEqual(firstRequest.updateTime));
+// Pin dispatch before cancellation, then release the worker after the cancel commit.
+const dispatchGate = Promise.withResolvers();
+const queuedWorker = dispatchGate.promise.then(() =>
+  processDeletion(
+    user.uid,
+    db,
+    { now: () => firstRequest.get('scheduledFor').toMillis() + 1 },
+    gen,
+  ),
+);
+await cancel({ generation: gen });
+dispatchGate.resolve();
+await queuedWorker;
+assert.equal((await ref.get()).get('status'), 'cancelled');
+await assert.rejects(submit({ generation: null }), { code: 'functions/failed-precondition' });
+await submit({ generation: gen });
+const second = await ref.get();
+assert.ok(second.createTime.isEqual(firstRequest.createTime));
+assert.notEqual(gen, second.get('requestGeneration'));
+await assert.rejects(cancel({ generation: gen }), { code: 'functions/failed-precondition' });
+const dueTime = second.get('scheduledFor').toMillis() + 1;
+await processDeletion(user.uid, db, { now: () => dueTime }, gen);
+assert.equal((await ref.get()).get('status'), 'scheduled');
+const entered = Promise.withResolvers();
+const resume = Promise.withResolvers();
+const worker = processDeletion(
+  user.uid,
+  db,
+  {
+    now: () => dueTime,
+    deleteAuth: async () => {},
+    deletePrefix: async () => 0,
+    observe: async (step) => {
+      if (step === 'tokens') {
+        entered.resolve();
+        await resume.promise;
+      }
+    },
+  },
+  second.get('requestGeneration'),
+);
+await entered.promise;
+try {
+  await assert.rejects(cancel({ generation: second.get('requestGeneration') }), {
+    code: 'functions/failed-precondition',
+  });
+} finally {
+  resume.resolve();
+}
+await worker;
+await assert.rejects(submit({ generation: null }), { code: 'functions/failed-precondition' });
+await ref.set({
+  ...second.data(),
+  status: 'cancelled',
+  cancelledAt: new Date(),
+  externalOperation: 'auth',
+});
+await assert.rejects(submit({ generation: second.get('requestGeneration') }), {
+  code: 'functions/failed-precondition',
+});
+await ref.delete();
+await assert.rejects(
+  changeRequest(db, user.uid, false, null, { auth_time: 1000, iat: 1300 }, () => 1300001),
+);
+assert.equal((await ref.get()).exists, false);
+// A legacy scheduled request without generation can be explicitly cancelled and resubmitted.
+await ref.set({
+  uid: user.uid,
+  requestedBy: user.uid,
+  requestId: user.uid,
+  status: 'scheduled',
+  scheduledFor: new Date(),
+});
+const legacy = await ref.get();
+await cancel({ generation: null });
+await submit({ generation: 'legacy-cancelled' });
+await scheduleCreatedRequest({
+  ref,
+  createTime: legacy.createTime,
+  updateTime: legacy.updateTime,
+  get: () => 'requested',
+});
+await processDeletion(
+  user.uid,
+  db,
+  { now: () => Date.now() + 30 * 86400000 },
+  legacy.createTime.seconds + ':' + legacy.createTime.nanoseconds,
+);
+assert.equal((await ref.get()).get('status'), 'scheduled');
+assert.match((await ref.get()).get('requestGeneration'), /^v2:/);
+await ref.delete();
+await getAuth().updateUser(user.uid, { disabled: true });
+await assert.rejects(submit({ generation: null }), { code: 'functions/unauthenticated' });
+assert.equal((await ref.get()).exists, false);
+await deleteApp(app);
+console.log(
+  'PASS callable authorization, concurrent submit, cancellation, resubmission and stale generations',
+);

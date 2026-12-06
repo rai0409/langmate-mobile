@@ -1,64 +1,19 @@
-# Pairchi Account Deletion Policy Draft
+# Pairchi アカウント削除方針案
 
-Status: Draft for product planning. Legal review is required before using this
-as a public account deletion policy. This does not claim GDPR, APPI, App Store,
-or Play Store compliance is complete.
+製品・運用レビュー用の草案。公開方針と法務審査は未確定。
 
-## 日本語サマリー
+## PR-02A までに実装した利用者手続き
 
-ユーザーはアカウント削除をリクエストできる必要があります。現時点の
-Pairchi では、`accountDeletionRequests/{uid}` に削除リクエストを保存する
-ための安全なベースラインだけを追加しています。実データ削除はまだ
-実装していません。
+- 申請・取消は Callable 経由で行う。失効検査済みの ID トークンの UID と Callable の認証済み UID が一致した本人の要求だけを扱う。Firestore での直接書込みは禁止し、所有者は自分の要求を参照できる。
+- 初回申請と再申請には auth_time が現在から5分以内の本人確認が必要。画面はパスワード再認証後にトークンを更新する。取消にはこの5分制限を設けない。
+- サーバーが猶予期限を設定する（既定7日）。scheduled の間は同じ世代を指定して取り消せる。最初の処理権取得で取消受付は終了する。cancelled から再申請すると新しい UUID 世代と猶予が始まる。旧形式は createTime の秒・ナノ秒による世代識別を継続する。
 
-本番対応には、本人確認、削除対象データの特定、保存が必要な安全・法務
-レコードの扱い、削除または匿名化、完了通知、監査ログが必要です。
+## 処理・保持の範囲
 
-Contact placeholder: privacy@example.invalid
+worker は push token を無効化し、未送信の受信者向け outbox をスキップし、プロフィール写真、プロフィール文書、Auth ユーザーを削除する。Storage と Auth の外部操作は先に予約を記録し、結果不明の予約は自動引継ぎを止める。処理結果は監査記録に残す。入出方向のブロックは保持する。completed はこの処理範囲の完了を示す。
 
-## Current Baseline
+## 移行と残作業
 
-- Users may create or update only their own request document:
-  `accountDeletionRequests/{uid}`.
-- Users may read only their own request document.
-- Normal clients cannot list all deletion requests.
-- Normal clients cannot read another user's deletion request.
-- Normal clients cannot delete Firebase data.
-- No Admin SDK credentials are required or used by this baseline.
+切替前に dispatch を停止して旧 worker を排出し、予約と既存世代を確認する。Rules、Functions、対応版の順に切り替え、取消経路の復旧・案内後に影響対象へ通常の猶予を確保する。安全条件未達なら停止を維持する。復旧は対応版での修正を優先し、新世代を隔離できない旧 worker への切戻しは禁止する。判定手順は [worker 移行・復旧手順](account_deletion_server_workflow.md) に従う。
 
-## Request Fields
-
-The current request model allows:
-
-- `uid`: must match the authenticated user and document id.
-- `status`: client-fixed to `requested`.
-- `reason`: optional user-provided reason.
-- `contactEmail`: optional contact email.
-- `requestedAt` and `updatedAt`: timestamps.
-- `source`: optional request source such as `web`.
-
-## Future Production Processor
-
-Actual deletion should run from a trusted backend, such as Firebase Cloud
-Functions or an Admin SDK script, not from the Expo client. The processor should:
-
-- Verify the requester identity.
-- Load the deletion request and current user state.
-- Delete or anonymize eligible profile, swipe, match, message, and account data.
-- Preserve or redact safety records according to the reviewed retention policy.
-- Avoid deleting another user's messages or safety evidence without a reviewed
-  policy decision.
-- Delete the Firebase Authentication account when appropriate.
-- Record completion metadata in a server-only audit location.
-- Notify the user through an approved contact path when the request is complete
-  or delayed.
-
-## Not Implemented Yet
-
-- No real Firebase data deletion.
-- No Firebase Auth user deletion.
-- No Admin SDK or Cloud Function processor.
-- No final retention schedule.
-- No legally reviewed user notification workflow.
-- No compliance claim.
-
+PR-02B に処理中のアクセス制御、オフライン書込み・アップロード競合、取消後の復帰を引き継ぐ。PR-02C に共有メッセージ、マッチ、通報、ブロック等の保持・匿名化・削除基準、完了通知と監査の保持期間を引き継ぐ。全データの消去、最終保持期間、公開通知方針は未確定。

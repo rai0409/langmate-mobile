@@ -336,29 +336,8 @@ service cloud.firestore {
     // accountDeletionRequests/{uid} — non-destructive request intake.
     // ----------------------------------------------------------
     match /accountDeletionRequests/{uid} {
-      function validDeletionRequest() {
-        return request.resource.data.keys().hasOnly([
-            'uid','requestId','status','reasonCategory','requestedAt',
-            'retentionPolicyVersion','requestedBy','updatedAt'
-          ])
-          && request.resource.data.uid == uid
-          && request.resource.data.status == 'requested'
-          && request.resource.data.requestId == uid
-          && request.resource.data.requestedBy == uid;
-      }
-
-      // Users may create/read/update only their own request record.
-      // Listing all requests and deleting data remain server/admin work.
       allow get: if signedIn() && request.auth.uid == uid;
-      allow list: if false;
-      allow create: if signedIn()
-        && request.auth.uid == uid
-        && validDeletionRequest();
-      allow update: if signedIn() && request.auth.uid == uid
-        && resource.data.status == 'scheduled'
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','cancelledAt','updatedAt'])
-        && request.resource.data.status == 'cancelled';
-      allow delete: if false;
+      allow list, write: if false;
     }
 
     match /accountDeletionAudit/{auditId} { allow read, write: if false; }
