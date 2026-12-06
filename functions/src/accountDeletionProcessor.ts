@@ -31,6 +31,18 @@ function generationOf(time: Timestamp) {
   return time.seconds + ':' + time.nanoseconds;
 }
 
+export function snapshotGeneration(snap: DocumentSnapshot): string | undefined {
+  if (!snap.exists || !snap.createTime) return undefined;
+  const version = snap.get('lifecycleVersion');
+  if (version === undefined) return generationOf(snap.createTime);
+  const generation = snap.get('requestGeneration');
+  return version === 2 &&
+    typeof generation === 'string' &&
+    /^v2:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(generation)
+    ? generation
+    : undefined;
+}
+
 function millis(value: Timestamp | undefined) {
   return typeof value?.toMillis === 'function' ? value.toMillis() : NaN;
 }
@@ -89,7 +101,8 @@ async function claimRequest(
     const time = now();
     if (!data || data.uid !== ref.id || !snap.createTime || !canClaimDeletion(data, time))
       return null;
-    const generation = generationOf(snap.createTime);
+    const generation = snapshotGeneration(snap);
+    if (!generation) return null;
     if (
       (expectedGeneration !== undefined && expectedGeneration !== generation) ||
       (data.requestGeneration !== undefined && data.requestGeneration !== generation)
@@ -123,7 +136,7 @@ function withClaim<T>(
     const time = now();
     if (
       !snap.createTime ||
-      generationOf(snap.createTime) !== claim.generation ||
+      snapshotGeneration(snap) !== claim.generation ||
       !d ||
       d.uid !== ref.id ||
       d.status !== 'processing' ||
@@ -296,12 +309,13 @@ export async function processDueRequests(db: Firestore, adapter?: DeletionTestAd
       const due = page.docs.filter(
         (s) =>
           (!legacyScheduledOnly || s.get('nextAttemptAt') === undefined) &&
+          snapshotGeneration(s) !== undefined &&
           canClaimDeletion(s.data(), cutoff.toMillis()),
       );
       for (let start = 0; start < due.length; start += SCHEDULER_CONCURRENCY) {
         const group = due.slice(start, start + SCHEDULER_CONCURRENCY);
         const outcomes = await Promise.allSettled(
-          group.map((s) => processDeletion(s.id, db, adapter, generationOf(s.createTime))),
+          group.map((s) => processDeletion(s.id, db, adapter, snapshotGeneration(s))),
         );
         outcomes.forEach((outcome, index) => {
           if (outcome.status === 'rejected')
@@ -349,6 +363,7 @@ export async function scheduleCreatedRequest(event: DocumentSnapshot) {
       !current.updateTime?.isEqual(event.updateTime) ||
       d?.uid !== ref.id ||
       d.status !== 'requested' ||
+      d.lifecycleVersion !== undefined ||
       d.requestGeneration !== undefined
     )
       return;

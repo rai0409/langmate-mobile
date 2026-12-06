@@ -1,9 +1,10 @@
 # Account deletion worker
 
-The application creates a single request at `accountDeletionRequests/{uid}`. Firestore
-Rules allow the owner to request deletion and to cancel while scheduled. The Admin
-worker is the only application writer of processing state. This workflow covers the
-existing token, outbox, profile photo, profile and Auth cleanup scope.
+## PR-02A の受付
+
+クライアントは asia-northeast1 の `requestAccountDeletion` と `cancelAccountDeletion` を呼ぶ。Callable は Bearer ID トークンを `verifyIdToken(token, true)` で失効検査し、Callable の認証 UID と照合する。任意の入力 uid は画面のアカウント切替検出用で、対象文書は検証済み UID で決まる。Rules は所有者の単一文書 get のみを許可し、list とクライアントからの直接書込みを禁止する。
+
+初回申請と再申請ではトランザクションごとに auth_time を検査する。過去5分以内（境界を含む）が有効で、未来値・欠落は拒否する。画面はパスワードで再認証しトークンを更新する。取消にも失効検査が必要だが5分制限はない。初回申請は scheduled を直接作成し、サーバー時刻と猶予（既定7日）から scheduledFor と nextAttemptAt を設定する。scheduled の取消は期限経過後も最初の claim より先にコミットできれば成立する。
 
 | Current state | Next state | Condition |
 | --- | --- | --- |
@@ -14,14 +15,13 @@ existing token, outbox, profile photo, profile and Auth cleanup scope.
 | processing | completed | Current owner commits completion and its audit record atomically after Auth deletion (an already absent Auth user is accepted). |
 | processing | retryable_failed / permanently_failed | Current owner records failure, backoff and audit atomically. Ambiguous external calls retain their reservation even in a failed state. |
 
-The first claim ends cancellation. Completed, cancelled, unknown and permanent failure
+A clean cancelled request can be submitted again with the observed generation (legacy requests without a stored generation use legacy-cancelled). The transaction replaces intake fields, records previousGeneration and starts a new grace period. The first claim ends cancellation. Completed, unknown and permanent failure
 states have no automatic outbound transition. A crash consuming the last attempt
 requires review even if the document still says processing.
 
 ## Ownership and irreversible work
 
-The document creation timestamp (seconds and nanoseconds) identifies this incarnation
-of the request. Scheduler candidates carry that generation into the claim. Each committed
+New and reapplied requests use lifecycleVersion 2 and a fresh v2: UUID. Records without lifecycleVersion retain the seconds:nanoseconds createTime identity. Unsupported versions and malformed UUID generations cannot be claimed. Scheduler candidates carry that generation into the claim. Each committed
 claim writes a fresh random leaseOwner, incremented attemptCount, processingStartedAt
 and leaseExpiresAt. The server clock controls eligibility. A lease is live strictly
 before its expiry; equality permits recovery of an unreserved claim. Processing
@@ -62,17 +62,21 @@ idempotent Firestore cleanup under a new fenced attempt.
   Only then reconcile the outcome and conditionally release the same generation's reservation
   or record completion. If the outcome or identity cannot be established, keep the hold.
   Never clear a reservation based on elapsed time alone.
-- Before rollout, stop scheduling and drain **both** old functions and their pending event
-  deliveries. V1 does not honor V2 fences. Before rollback, stop dispatch again, drain V2
-  invocations and quarantine its requests from the V1 worker. Prefer rolling forward.
-  Reverting code cannot restore deleted data.
-- Auth deletion is keyed by UID and has no conditional-delete API in this worker.
-  Trusted administrators must preserve the request and must not recreate/reuse the UID,
-  replace the request, restore an older backup or start another generation while a deletion
-  or unresolved reservation exists. Normal clients cannot perform those transitions.
-  Future reapplication on the same document must create a new server-managed generation.
-- Retain incoming and outgoing blocks even after completion. PR-02 owns their retention period, safe deletion criteria and access control during and after deletion. Blocking client writes during cleanup,
-  cancellation/reapplication UX, recent-auth enforcement and policy for shared records are
-  separate PR-02 work. Completeness of erasure while a user can still write is not guaranteed.
+- Auth deletion uses UID without a conditional delete. Preserve account identity and request history while work or reservations are outstanding. Keep incoming and outgoing blocks after completion.
+- Dispatch concurrency is four per invocation. Scans page through all due candidates. Monitor backlog and invocation completion.
 
-Scheduler dispatches up to four requests per invocation concurrently. It scans through all pages to avoid starving due requests behind persistent reservations. Reads and runtime grow with backlog. A future hard budget requires durable per-query cursors with fair rotation.
+## 移行・復旧の実施条件（運用手順、未配備）
+
+1. 配備責任者は旧版利用者に停止期間、対応版の取得方法、取消再開と猶予を案内する。Rules の変更前に5分周期の processAccountDeletionRequests の新規起動を停止し、再試行・手動起動・旧リビジョンを含む全経路を閉じる。配備時のジョブ再作成でも停止を維持できることを事前に隔離環境で実証する。
+2. 起動済みの全 invocation・並列処理と Storage/Auth RPC の終了を実行履歴と監査で突合する。旧 create トリガーの未配信・再配信も把握し、旧 Rules を閉じた後に最後の旧書込みまで再照合する。lease の満了や一周期の待機だけで排出済みと判定しない。
+3. 停止時点と切替後の全要求について世代、状態、両期限、取消・完了印、試行回数、lease、externalOperation、監査結果を突合する。旧 requested は一致する作成イベントでのみ scheduled になる。欠落イベント、Callable の受付フィールド検査に通らない旧要求、不明な所有者、処理途中、storage/auth 予約の未確定結果は個別保留する。外部操作予約を強制解除しない。対象を確実に隔離できない場合は全体停止を維持する。
+4. dispatch 停止のまま、直接書込み禁止 Rules と必要な indexes を先に適用し、所有者 get および旧版の作成・取消拒否を確認する。次に互換 worker・create トリガー・両 Callable を切替え、最後に対応クライアントを提供する。旧版は更新が必要。各段階でジョブ停止を再確認する。
+5. 隔離環境のテスト利用者で対応版から申請 → 取消 → 再申請を通し、所有者表示、両期限、新旧 UUID、古い世代での取消拒否を確認する。移行対象の旧 scheduled も実際の形に対応する合成文書で取消を確認する。本番再開判定には対応版が対象者に提供済みで、取消経路が利用できる証跡が必要。
+6. 停止前から期限超過の未 claim 要求、停止中に期限が来た要求、復旧直後に期限が来る要求を含め、取消不能期間に影響された全 scheduled 世代を照合する。各対象者への案内と利用可能な取消経路の確認後から、設定済みの通常の猶予期間を丸ごと確保する。個別期限延長ツールを前提にせず、最後の対象者の期間満了まで全 dispatch を停止する。新たな取消障害があれば復旧後に起算し直す。通知到達・利用可能性・十分な期間を証明できない要求は保留する。
+7. 再開責任者は対象世代の再突合、取消済み除外、残存予約・保留の隔離、全索引 READY、旧起動経路の閉鎖、正常な取消と猶予満了を記録して再開を判断する。一条件でも未達なら再開禁止。再開後は overdue 件数、claim、失敗、予約、監査を監視し、不一致で直ちに再停止する。
+
+**本番配備阻害事項**　firebase.json は対象を宣言し、staging スクリプトは Rules・索引・Storage・Functions を一括配備する。CI は検証用で、worker 内に dispatch 停止スイッチはない。切替をまたぐ停止保証、排出・再配信確認、個別隔離、利用者への案内・猶予の追跡、段階配備と再開承認はリポジトリだけでは実現できない。運用側で権限・手段・証跡を整え、隔離環境で検証するまで本番配備不可。
+
+**復旧とロールバック**　取消失敗、世代不一致、予期しない起動・予約・監査欠落を検知したら新規 dispatch を閉じ、再度排出・棚卸しする。直接書込み禁止を保ち、対応 Callable とクライアントの修正版で取消を復旧し、猶予を再確保する。旧 worker に戻すには新 worker・保留イベントの排出と、新世代・予約付き・不確定要求の旧 worker からの隔離を証明する。証明不能ならロールバックも再開も禁止。削除済みデータはコードを戻しても復元できない。
+
+PR-02B は処理中の Firestore/Storage アクセスと取消後の復帰、PR-02C は共有データ・安全記録の保持期限と最終的な削除完了条件を扱う。

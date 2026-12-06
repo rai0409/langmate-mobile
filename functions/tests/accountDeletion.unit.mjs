@@ -95,3 +95,13 @@ await assert.rejects(
 assert.equal(currentPhoto, '42');
 assert.equal(deletes, 1);
 console.log('PASS account deletion unit tests');
+
+const { requireRecentAuth } = await import('../lib/accountDeletionLifecycle.js');
+const authSecond = 10000;
+for (const age of [0, 299999, 300000])
+  requireRecentAuth({ auth_time: authSecond, iat: authSecond + 300 }, authSecond * 1000 + age);
+for (const value of [undefined, null, '10000', NaN, Infinity, 0, -1, 10000.1, 10001])
+  assert.throws(() => requireRecentAuth({ auth_time: value }, authSecond * 1000));
+assert.throws(() =>
+  requireRecentAuth({ auth_time: authSecond, iat: authSecond + 300 }, authSecond * 1000 + 300001),
+);

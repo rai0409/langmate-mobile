@@ -32,24 +32,35 @@ export function AccountDeletionScreen() {
         currentUser,
         EmailAuthProvider.credential(currentUser.email, password),
       );
-      await createDeletionRequest();
+      await currentUser.getIdToken(true);
+      await createDeletionRequest(
+        currentUser.uid,
+        request?.requestGeneration ?? (request ? 'legacy-cancelled' : null),
+      );
       setPassword('');
-    } catch {
-      notify('Could not request deletion', 'Re-enter your password and try again.');
+    } catch (error) {
+      const code = (error as { code?: string }).code ?? '';
+      notify(
+        'Could not request deletion',
+        code.startsWith('auth/') || code === 'functions/unauthenticated'
+          ? 'Sign in again and verify your password.'
+          : 'Check the request status and your connection, then try again.',
+      );
     } finally {
       setBusy(false);
     }
   };
   const cancel = () => {
+    if (!currentUser) return;
     setBusy(true);
-    void cancelDeletionRequest()
+    void cancelDeletionRequest(currentUser.uid, request?.requestGeneration ?? null)
       .catch(() => notify('Could not cancel', 'Try again later.'))
       .finally(() => setBusy(false));
   };
   return (
     <ScrollView contentContainerStyle={{ padding: 24, gap: 16 }}>
       <Text>Delete account</Text>
-      {request ? (
+      {request && request.status !== 'cancelled' ? (
         <>
           <Text>Status: {request.status}</Text>
           {request.status === 'scheduled' ? (

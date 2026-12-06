@@ -955,8 +955,8 @@ await seed(async (db) => {
   });
 });
 await check(
-  'user can create own account deletion request',
-  'allow',
+  'owner cannot directly create a deletion request',
+  'deny',
   setDoc(doc(aliceDb(), 'accountDeletionRequests', ALICE), {
     uid: ALICE,
     requestId: ALICE,
@@ -1057,8 +1057,8 @@ await check(
   updateDoc(doc(bobDb(), 'accountDeletionRequests', BOB), { status: 'processing' }),
 );
 await check(
-  'owner can cancel scheduled deletion request',
-  'allow',
+  'owner cannot directly cancel a scheduled request',
+  'deny',
   updateDoc(doc(bobDb(), 'accountDeletionRequests', BOB), {
     status: 'cancelled',
     cancelledAt: new Date(),
