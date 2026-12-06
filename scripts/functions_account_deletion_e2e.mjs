@@ -1,11 +1,37 @@
 import assert from 'node:assert/strict';
+import { initializeTestEnvironment, assertFails } from '@firebase/rules-unit-testing';
+import { doc, setDoc } from 'firebase/firestore';
 import { createRequire } from 'node:module';
-import { processDeletion, MAX_ATTEMPTS } from '../functions/lib/accountDeletionProcessor.js';
+import {
+  processDeletion,
+  processDueRequests,
+  scheduleCreatedRequest,
+  LEASE_MS,
+  MAX_ATTEMPTS,
+  SCHEDULER_CONCURRENCY,
+} from '../functions/lib/accountDeletionProcessor.js';
 const requireFunctions = createRequire(new URL('../functions/package.json', import.meta.url));
 const { initializeApp, applicationDefault } = requireFunctions('firebase-admin/app');
 const { getFirestore } = requireFunctions('firebase-admin/firestore');
-if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error('FIRESTORE_EMULATOR_HOST required');
-initializeApp({ credential: applicationDefault(), projectId: 'demo-langmate' });
+for (const key of [
+  'FIRESTORE_EMULATOR_HOST',
+  'FIREBASE_AUTH_EMULATOR_HOST',
+  'FIREBASE_STORAGE_EMULATOR_HOST',
+]) {
+  assert.match(
+    process.env[key] ?? '',
+    /^(127\.0\.0\.1|localhost|\[::1\]):[0-9]+$/,
+    key + ' must be loopback',
+  );
+}
+const projectId = 'demo-langmate';
+assert.equal(process.env.GCLOUD_PROJECT ?? projectId, projectId);
+process.env.STORAGE_EMULATOR_HOST = 'http://' + process.env.FIREBASE_STORAGE_EMULATOR_HOST;
+initializeApp({
+  credential: applicationDefault(),
+  projectId,
+  storageBucket: projectId + '.appspot.com',
+});
 const db = getFirestore();
 const uid = 'account-delete-e2e-user',
   other = 'account-delete-e2e-other';
@@ -53,8 +79,8 @@ assert.equal((await db.doc('notificationOutbox/sent').get()).data().status, 'sen
 assert.equal((await db.doc('notificationOutbox/other').get()).data().status, 'sent');
 assert.equal((await db.doc(`profiles/${uid}`).get()).exists, false);
 assert.equal((await db.doc(`profiles/${other}`).get()).exists, true);
-assert.equal((await db.doc(`blocks/${uid}_${other}`).get()).exists, false);
-assert.equal((await db.doc(`blocks/${other}_${uid}`).get()).exists, false);
+assert.equal((await db.doc(`blocks/${uid}_${other}`).get()).exists, true);
+assert.equal((await db.doc(`blocks/${other}_${uid}`).get()).exists, true);
 assert.equal((await db.doc(`blocks/${other}_third`).get()).exists, true);
 assert.deepEqual(prefixes, [`profilePhotos/${uid}/`]);
 assert.equal(statusAtAuth, 'processing');
@@ -71,6 +97,12 @@ for (const d of audit.docs) {
 }
 const retry = db.doc('accountDeletionRequests/retry');
 await retry.set(base({ uid: 'retry', status: 'scheduled', nextAttemptAt: new Date(now - 1) }));
+const retained = [
+  [other, retry.id],
+  [retry.id, 'third'],
+].map(([from, to]) => db.doc('blocks/' + from + '_' + to));
+await retained[0].set({ blockerUid: other, blockedUid: retry.id });
+await retained[1].set({ blockerUid: retry.id, blockedUid: 'third' });
 await processDeletion('retry', db, {
   deletePrefix: async () => 0,
   deleteAuth: async () => {
@@ -78,7 +110,47 @@ await processDeletion('retry', db, {
   },
 });
 assert.equal((await retry.get()).data().status, 'retryable_failed');
-await retry.set({ status: 'scheduled', nextAttemptAt: new Date(now - 1) }, { merge: true });
+assert.equal((await retry.get()).get('externalOperation'), 'auth');
+const unexpectedCalls = [];
+const noExternal = {
+  observe: (step) => unexpectedCalls.push(step),
+  deletePrefix: async () => {
+    unexpectedCalls.push('deletePrefix');
+    return 0;
+  },
+  deleteAuth: async () => {
+    unexpectedCalls.push('deleteAuth');
+  },
+};
+await retry.update({ nextAttemptAt: new Date(0) });
+await processDeletion('retry', db, noExternal);
+assert.equal((await retry.get()).get('attemptCount'), 1);
+for (const block of retained) assert.equal((await block.get()).exists, true);
+assert.equal((await retry.get()).get('externalOperation'), 'auth');
+const rules = await initializeTestEnvironment({ projectId });
+try {
+  const client = rules.authenticatedContext(retry.id).firestore();
+  await db.doc('matches/block-hold').set({ memberUids: [other, retry.id] });
+  await assertFails(
+    setDoc(doc(client, 'matches/block-hold/messages/probe'), {
+      fromUid: retry.id,
+      text: 'probe',
+      createdAt: new Date(),
+    }),
+  );
+  await assertFails(
+    setDoc(doc(client, 'swipes/' + retry.id + '_' + other), {
+      fromUid: retry.id,
+      toUid: other,
+      action: 'connect',
+      createdAt: new Date(),
+    }),
+  );
+} finally {
+  await rules.cleanup();
+}
+// Simulate operator reconciliation of this known fake RPC before releasing the hold.
+await retry.update({ externalOperation: null });
 await processDeletion('retry', db, { deletePrefix: async () => 0, deleteAuth: async () => {} });
 assert.equal((await retry.get()).data().status, 'completed');
 const missing = db.doc('accountDeletionRequests/missing-auth');
@@ -102,3 +174,400 @@ await processDeletion('terminal', db, {
 });
 assert.equal((await terminal.get()).data().status, 'permanently_failed');
 console.log('PASS account deletion Functions E2E');
+
+// Make the Admin SDK rerun the actual claim callback after ABORTED. The first
+// transaction is rolled back by the SDK before the second reads the cancellation.
+const conflict = db.doc('accountDeletionRequests/conflict');
+await conflict.set(base({ uid: conflict.id }));
+let calls = 0;
+const conflictingDb = {
+  doc: (path) => db.doc(path),
+  runTransaction: (work) =>
+    db.runTransaction(async (tx) => {
+      if (++calls === 2) await conflict.update({ status: 'cancelled' });
+      const claim = await work(tx);
+      if (calls === 1) {
+        assert.ok(claim);
+        throw Object.assign(new Error('abort test transaction'), { code: 10 });
+      }
+      assert.equal(claim, null);
+      return claim;
+    }),
+};
+await processDeletion(conflict.id, conflictingDb, noExternal);
+assert.equal(calls, 2);
+assert.equal((await conflict.get()).get('status'), 'cancelled');
+await conflict.set(base({ uid: conflict.id }));
+await assert.rejects(
+  processDeletion(
+    conflict.id,
+    {
+      doc: (path) => db.doc(path),
+      runTransaction: (work) =>
+        db.runTransaction(async (tx) => {
+          const claim = await work(tx);
+          assert.ok(claim);
+          // The callback returns a valid claim. Firestore rejects the whole commit
+          // because this additional create has an unsatisfied existence precondition.
+          tx.create(db.doc('profiles/' + other), { duplicate: true });
+          return claim;
+        }),
+    },
+    noExternal,
+  ),
+  { code: 6 },
+);
+assert.equal((await conflict.get()).get('status'), 'scheduled');
+await conflict.update({ status: 'cancelled' });
+
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+};
+for (const outcome of ['continue', 'throw']) {
+  const ref = db.doc('accountDeletionRequests/transfer-' + outcome);
+  await ref.set(base({ uid: ref.id }));
+  let clock = now;
+  const entered = deferred(),
+    resume = deferred();
+  let oldExternal = 0;
+  const old = processDeletion(ref.id, db, {
+    now: () => clock,
+    observe: async (step) => {
+      if (step !== 'storage') return;
+      entered.resolve();
+      await resume.promise;
+      if (outcome === 'throw') throw new Error('late failure');
+    },
+    deletePrefix: async () => ++oldExternal,
+    deleteAuth: async () => {
+      oldExternal++;
+    },
+  });
+  await entered.promise;
+  const owner = (await ref.get()).data();
+  clock = owner.leaseExpiresAt.toMillis() - 1;
+  await processDeletion(ref.id, db, { ...noExternal, now: () => clock });
+  clock++;
+  const external = [];
+  await Promise.all(
+    [1, 2].map(() =>
+      processDeletion(ref.id, db, {
+        now: () => clock,
+        deletePrefix: async () => {
+          external.push('storage');
+          return 0;
+        },
+        deleteAuth: async () => {
+          external.push('auth');
+        },
+      }),
+    ),
+  );
+  resume.resolve();
+  await old;
+  const final = (await ref.get()).data();
+  assert.equal(oldExternal, 0);
+  assert.deepEqual(external, ['storage', 'auth']);
+  assert.equal(final.attemptCount, 2);
+  assert.notEqual(final.leaseOwner, owner.leaseOwner);
+  assert.equal(final.status, 'completed');
+}
+
+// Pause inside an external RPC: even strictly after expiry no successor starts.
+// An admin-only replacement below deliberately tests the terminal write fence.
+for (const outcome of ['resolve', 'reject']) {
+  const ref = db.doc('accountDeletionRequests/pinned-' + outcome);
+  await ref.set(base({ uid: ref.id }));
+  const entered = deferred(),
+    resume = deferred();
+  let clock = now;
+  const old = processDeletion(ref.id, db, {
+    now: () => clock,
+    deletePrefix: async () => 0,
+    deleteAuth: async () => {
+      entered.resolve();
+      await resume.promise;
+      if (outcome === 'reject') throw new Error('late error');
+    },
+  });
+  await entered.promise;
+  assert.equal((await ref.get()).get('externalOperation'), 'auth');
+  clock += LEASE_MS + 1;
+  await processDeletion(ref.id, db, { ...noExternal, now: () => clock });
+  assert.equal((await ref.get()).get('attemptCount'), 1);
+  // Fault injection only: a normal worker cannot take over a reserved RPC.
+  await ref.update({
+    leaseOwner: 'administrative-test-owner',
+    attemptCount: 2,
+    leaseExpiresAt: new Date(clock + LEASE_MS),
+  });
+  resume.resolve();
+  await old;
+  assert.equal((await ref.get()).get('status'), 'processing');
+  assert.equal((await ref.get()).get('leaseOwner'), 'administrative-test-owner');
+}
+
+// Recreate a request between fenced Firestore pages. Even copying old ownership
+// fields cannot make the prior invocation valid for the new document incarnation.
+const replaced = db.doc('accountDeletionRequests/replaced');
+await replaced.set(base({ uid: replaced.id }));
+const paused = deferred(),
+  resumeAuth = deferred();
+let oldAuthCalls = 0;
+const stale = processDeletion(replaced.id, db, {
+  deletePrefix: async () => 0,
+  deleteAuth: async () => {
+    oldAuthCalls++;
+  },
+  observe: async (step) => {
+    if (step === 'auth') {
+      paused.resolve();
+      await resumeAuth.promise;
+    }
+  },
+});
+await paused.promise;
+const oldData = (await replaced.get()).data();
+await replaced.delete();
+await replaced.set(oldData);
+const newBlock = db.doc('blocks/replaced_other');
+await newBlock.set({ blockerUid: replaced.id, blockedUid: 'other' });
+resumeAuth.resolve();
+await stale;
+assert.equal((await newBlock.get()).exists, true);
+assert.equal(oldAuthCalls, 0);
+assert.equal((await replaced.get()).get('status'), 'processing');
+
+// Time advances inside the worker. Each committed Firestore page renews the lease.
+const partial = db.doc('accountDeletionRequests/partial');
+await partial.set(base({ uid: partial.id }));
+let clock = now;
+const partialTokens = db.collection('users/' + partial.id + '/pushTokens');
+const devices = db.batch();
+for (let i = 0; i < 101; i++)
+  devices.set(partialTokens.doc(String(i)), { enabled: true, token: 'fixture' });
+await devices.commit();
+const partialProfile = db.doc('profiles/' + partial.id);
+await partialProfile.set({ displayName: 'Fixture' });
+let renewedUntil;
+await processDeletion(partial.id, db, {
+  now: () => clock,
+  observe: async (step) => {
+    if (step === 'tokens') clock += 1000;
+    if (step === 'outbox') {
+      renewedUntil = (await partial.get()).get('leaseExpiresAt').toMillis();
+      throw new Error('before external dispatch');
+    }
+  },
+  deletePrefix: assert.fail,
+  deleteAuth: assert.fail,
+});
+assert.equal(renewedUntil, clock + LEASE_MS);
+const failed = (await partial.get()).data();
+assert.equal(failed.status, 'retryable_failed');
+assert.equal((await partialProfile.get()).exists, true);
+const invalidated = await partialTokens.get();
+assert.equal(invalidated.size, 101);
+assert.ok(
+  invalidated.docs.every((d) => d.get('enabled') === false && d.get('token') === undefined),
+);
+clock = failed.nextAttemptAt.toMillis() - 1;
+await processDeletion(partial.id, db, { ...noExternal, now: () => clock });
+clock++;
+await processDeletion(partial.id, db, {
+  now: () => clock,
+  deletePrefix: async () => 0,
+  deleteAuth: async () => {},
+});
+assert.equal((await partial.get()).get('status'), 'completed');
+assert.equal((await partialProfile.get()).exists, false);
+assert.equal((await partial.get()).get('attemptCount'), 2);
+
+// The service acknowledged deletion but completion has not committed. Redelivery
+// after timeout must preserve the reservation and never issue a second UID delete.
+const interrupted = db.doc('accountDeletionRequests/auth-interrupted');
+await interrupted.set(base({ uid: interrupted.id }));
+let authDeletes = 0;
+await processDeletion(interrupted.id, db, {
+  now: () => clock,
+  deletePrefix: async () => 0,
+  deleteAuth: async () => {
+    authDeletes++;
+  },
+  observe: (step) => {
+    if (step === 'completion_audit') clock += LEASE_MS;
+  },
+});
+await processDeletion(interrupted.id, db, { ...noExternal, now: () => clock });
+assert.equal(authDeletes, 1);
+assert.equal((await interrupted.get()).get('status'), 'processing');
+assert.equal((await interrupted.get()).get('externalOperation'), 'auth');
+
+const events = db.doc('accountDeletionRequests/events');
+const initialRequest = { uid: events.id, status: 'requested' };
+const created = await events.create(initialRequest);
+// The create event's immutable version, independent of the background trigger's timing.
+const first = {
+  ref: events,
+  createTime: created.writeTime,
+  updateTime: created.writeTime,
+  get: (field) => initialRequest[field],
+};
+// Wait for the registered onCreate function to schedule the request. Replay its
+// immutable snapshot below to exercise redelivery after the original commit.
+const scheduled = await new Promise((resolve, reject) => {
+  const stop = events.onSnapshot((snap) => {
+    if (snap.get('status') === 'scheduled') {
+      clearTimeout(timeout);
+      stop();
+      resolve(snap.data());
+    }
+  }, reject);
+  const timeout = setTimeout(() => {
+    stop();
+    reject(new Error('onCreate did not schedule the request'));
+  }, 30000);
+});
+assert.equal(
+  scheduled.requestGeneration,
+  created.writeTime.seconds + ':' + created.writeTime.nanoseconds,
+);
+await scheduleCreatedRequest(first);
+assert.ok((await events.get()).get('scheduledFor').isEqual(scheduled.scheduledFor));
+for (const status of ['cancelled', 'completed']) {
+  await events.update({ status });
+  await scheduleCreatedRequest(first);
+  assert.equal((await events.get()).get('status'), status);
+  await processDeletion(events.id, db, noExternal);
+}
+await events.delete();
+// A non-requested fixture prevents the background create trigger scheduling it.
+await events.set({ uid: events.id, status: 'cancelled' });
+await events.update({ status: 'requested' });
+await scheduleCreatedRequest(first);
+assert.equal((await events.get()).get('status'), 'requested');
+await events.update(base({ uid: events.id }));
+await processDeletion(events.id, db, noExternal, scheduled.requestGeneration);
+assert.equal((await events.get()).get('status'), 'scheduled');
+await events.update({ status: 'cancelled' });
+
+const batch = db.batch();
+for (let i = 0; i < 101; i++) {
+  const ref = db.doc('accountDeletionRequests/future-' + i);
+  batch.set(ref, base({ uid: ref.id, nextAttemptAt: new Date(now + 86400000) }));
+}
+const late = db.doc('accountDeletionRequests/zz-due');
+batch.set(late, base({ uid: late.id }));
+const legacyDue = db.doc('accountDeletionRequests/legacy-due');
+batch.set(legacyDue, { uid: legacyDue.id, status: 'scheduled', scheduledFor: new Date(now) });
+for (let i = 0; i < 101; i++) {
+  const ref = db.doc('accountDeletionRequests/held-' + i);
+  batch.set(
+    ref,
+    base({
+      uid: ref.id,
+      status: 'processing',
+      externalOperation: 'auth',
+      leaseExpiresAt: new Date(1),
+    }),
+  );
+}
+const failedClaim = db.doc('accountDeletionRequests/failing-claim');
+batch.set(
+  failedClaim,
+  base({
+    uid: failedClaim.id,
+    status: 'processing',
+    externalOperation: null,
+    attemptCount: 1,
+    requestGeneration: 'fixture',
+    leaseOwner: 'fixture',
+    processingStartedAt: new Date(0),
+    leaseExpiresAt: new Date(0),
+  }),
+);
+for (let i = 0; i < 8; i++) {
+  const ref = db.doc('accountDeletionRequests/parallel-' + i);
+  batch.set(ref, base({ uid: ref.id }));
+}
+await batch.commit();
+const recoverable = [];
+for (const status of ['processing', 'retryable_failed']) {
+  const ref = db.doc('accountDeletionRequests/recover-' + status);
+  const created = await ref.set(base({ uid: ref.id }));
+  await ref.update({
+    status,
+    attemptCount: 1,
+    leaseOwner: 'fixture-owner',
+    externalOperation: null,
+    requestGeneration: created.writeTime.seconds + ':' + created.writeTime.nanoseconds,
+    processingStartedAt: new Date(0),
+    leaseExpiresAt: status === 'processing' ? new Date(2) : null,
+  });
+  recoverable.push(ref);
+}
+let failures = 0,
+  active = 0,
+  peak = 0;
+const dispatchDb = {
+  collection: db.collection.bind(db),
+  doc: db.doc.bind(db),
+  runTransaction: (work) =>
+    db.runTransaction(async (tx) => {
+      active++;
+      peak = Math.max(peak, active);
+      try {
+        return await work({
+          get: async (ref) => {
+            if (ref.path === failedClaim.path) {
+              failures++;
+              throw new Error('injected claim read failure');
+            }
+            return tx.get(ref);
+          },
+          update: tx.update.bind(tx),
+        });
+      } finally {
+        active--;
+      }
+    }),
+};
+await processDueRequests(dispatchDb, { deletePrefix: async () => 0, deleteAuth: async () => {} });
+for (const ref of recoverable) assert.equal((await ref.get()).get('status'), 'completed');
+assert.equal(failures, 1);
+assert.ok(peak > 1 && peak <= SCHEDULER_CONCURRENCY);
+assert.equal(
+  (await db.doc('accountDeletionRequests/held-100').get()).get('externalOperation'),
+  'auth',
+);
+assert.equal((await late.get()).get('status'), 'completed');
+assert.equal((await legacyDue.get()).get('status'), 'completed');
+console.log(
+  'PASS transaction replay, fencing, irreversible reservations, retries, generations and pagination',
+);
+
+assert.deepEqual(unexpectedCalls, []);
+
+// Exercise the production Admin SDK paths against isolated Auth and Storage emulators.
+const { getAuth } = requireFunctions('firebase-admin/auth');
+const { getStorage } = requireFunctions('firebase-admin/storage');
+const account = await getAuth().createUser({});
+const bucket = getStorage().bucket();
+const avatar = bucket.file('profilePhotos/' + account.uid + '/avatar.jpg');
+const survivor = bucket.file('profilePhotos/other-uid/avatar.jpg');
+await avatar.save('fixture');
+await survivor.save('fixture');
+await db.doc('accountDeletionRequests/' + account.uid).set(base({ uid: account.uid }));
+await processDeletion(account.uid, db);
+assert.equal(
+  (await db.doc('accountDeletionRequests/' + account.uid).get()).get('status'),
+  'completed',
+);
+assert.deepEqual((await avatar.exists()).slice(0, 1), [false]);
+assert.deepEqual((await survivor.exists()).slice(0, 1), [true]);
+await assert.rejects(getAuth().getUser(account.uid), { code: 'auth/user-not-found' });
+console.log('PASS Admin SDK Auth and Storage emulator cleanup');
