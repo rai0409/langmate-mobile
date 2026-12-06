@@ -1025,6 +1025,37 @@ await check(
     updatedAt: new Date(),
   }),
 );
+for (const [key, value] of Object.entries({
+  requestGeneration: 'fake',
+  leaseOwner: 'fake',
+  attemptCount: 1,
+  leaseExpiresAt: new Date(),
+  processingStartedAt: new Date(),
+  externalOperation: 'auth',
+})) {
+  await check(
+    'owner cannot forge ' + key + ' during cancellation',
+    'deny',
+    updateDoc(doc(bobDb(), 'accountDeletionRequests', BOB), { status: 'cancelled', [key]: value }),
+  );
+  const db = carolDb();
+  await check(
+    'owner cannot create internal ' + key,
+    'deny',
+    setDoc(doc(db, 'accountDeletionRequests', CAROL), {
+      uid: CAROL,
+      requestedBy: CAROL,
+      requestId: CAROL,
+      status: 'requested',
+      [key]: value,
+    }),
+  );
+}
+await check(
+  'owner cannot claim deletion',
+  'deny',
+  updateDoc(doc(bobDb(), 'accountDeletionRequests', BOB), { status: 'processing' }),
+);
 await check(
   'owner can cancel scheduled deletion request',
   'allow',
@@ -1033,6 +1064,14 @@ await check(
     cancelledAt: new Date(),
     updatedAt: new Date(),
   }),
+);
+await seed(async (db) => {
+  await updateDoc(doc(db, 'accountDeletionRequests', BOB), { status: 'processing' });
+});
+await check(
+  'owner cannot cancel after claim',
+  'deny',
+  updateDoc(doc(bobDb(), 'accountDeletionRequests', BOB), { status: 'cancelled' }),
 );
 await check(
   'audit collection is client denied',

@@ -25,7 +25,7 @@ export function runFirebaseStagingDeploy(dependencies = {}) {
 
   const { projectId } = preflight('staging');
   run('npm', ['--prefix', 'functions', 'run', 'build']);
-  const deployTarget = 'firestore:rules,storage,functions';
+  const deployTarget = 'firestore:rules,firestore:indexes,storage,functions';
   run('firebase', ['deploy', '--only', deployTarget, '--project', projectId]);
   log('Firebase staging deploy completed.');
   log(`project ID: ${projectId}`);

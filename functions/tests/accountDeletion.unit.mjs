@@ -1,9 +1,97 @@
 import assert from 'node:assert/strict';
-import { backoffMs, canClaimDeletion, MAX_ATTEMPTS } from '../lib/accountDeletionProcessor.js';
+import {
+  backoffMs,
+  canClaimDeletion,
+  deleteProfilePhotos,
+  MAX_ATTEMPTS,
+} from '../lib/accountDeletionProcessor.js';
 assert.equal(backoffMs(1), 30000);
 assert.equal(backoffMs(99), 3600000);
 assert.equal(MAX_ATTEMPTS, 5);
 assert.equal(canClaimDeletion({ status: 'completed' }), false);
 assert.equal(canClaimDeletion({ status: 'cancelled' }), false);
 assert.equal(canClaimDeletion({ status: 'scheduled', nextAttemptAt: { toMillis: () => 0 } }), true);
+
+const time = 1000;
+const stamp = (value) => ({ toMillis: () => value });
+const owned = {
+  status: 'processing',
+  externalOperation: null,
+  requestGeneration: '1:2',
+  leaseOwner: 'unique-worker',
+  attemptCount: 1,
+  processingStartedAt: stamp(0),
+  leaseExpiresAt: stamp(time),
+};
+assert.equal(canClaimDeletion(owned, time - 1), false);
+assert.equal(canClaimDeletion(owned, time), true);
+assert.equal(canClaimDeletion(owned, time + 1), true);
+for (const externalOperation of ['auth', 'storage']) {
+  assert.equal(canClaimDeletion({ ...owned, externalOperation }, time + 1), false);
+}
+for (const doc of [
+  { status: 'requested' },
+  { status: 'pending' },
+  { status: 'failed' },
+  { status: 'unknown' },
+  { status: 'scheduled' },
+  { status: 'scheduled', nextAttemptAt: 'malformed' },
+  { status: 'scheduled', scheduledFor: stamp(time), leaseExpiresAt: stamp(time) },
+  { status: 'scheduled', scheduledFor: stamp(time + 1), nextAttemptAt: stamp(time - 1) },
+  { status: 'retryable_failed', nextAttemptAt: stamp(0) },
+  { ...owned, status: 'retryable_failed', nextAttemptAt: stamp(0) },
+  { ...owned, leaseOwner: 'worker' },
+  { ...owned, externalOperation: undefined },
+  { ...owned, cancelledAt: stamp(0) },
+  { ...owned, requestGeneration: undefined },
+  { ...owned, leaseExpiresAt: null },
+  { ...owned, attemptCount: 5 },
+])
+  assert.equal(canClaimDeletion(doc, time), false);
+assert.equal(canClaimDeletion({ status: 'scheduled', scheduledFor: stamp(time) }, time), true);
+// Model a replacement at the same Storage path after listing. Check the exact
+// precondition sent to Storage independently of the emulator's implementation.
+let currentPhoto = '41';
+let deletes = 0;
+const bucket = {
+  async getFiles({ prefix }) {
+    assert.equal(prefix, 'profilePhotos/test-user/');
+    return [
+      [
+        {
+          metadata: { generation: currentPhoto },
+          async delete(options) {
+            deletes++;
+            assert.equal(options.ignoreNotFound, true);
+            if (options.ifGenerationMatch && options.ifGenerationMatch !== currentPhoto)
+              throw new Error('generation mismatch');
+            currentPhoto = null;
+          },
+        },
+      ],
+    ];
+  },
+};
+await assert.rejects(
+  deleteProfilePhotos(
+    'test-user',
+    async () => {
+      currentPhoto = '42';
+    },
+    bucket,
+  ),
+  /generation mismatch/,
+);
+await assert.rejects(
+  deleteProfilePhotos(
+    'test-user',
+    async () => {
+      throw new Error('lease expired');
+    },
+    bucket,
+  ),
+  /lease expired/,
+);
+assert.equal(currentPhoto, '42');
+assert.equal(deletes, 1);
 console.log('PASS account deletion unit tests');

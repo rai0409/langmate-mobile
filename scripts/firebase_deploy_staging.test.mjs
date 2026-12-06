@@ -6,7 +6,7 @@ import {
 } from './firebase_deploy_staging.mjs';
 
 const projectId = 'langmate-staging-from-preflight';
-const deployTarget = 'firestore:rules,storage,functions';
+const deployTarget = 'firestore:rules,firestore:indexes,storage,functions';
 const validEnv = {
   CONFIRM_STAGING_DEPLOY: STAGING_DEPLOY_CONFIRMATION_TOKEN,
   CONFIRM_STAGING_FIREBASE_PREREQUISITES: STAGING_PREREQUISITES_CONFIRMATION_TOKEN,
@@ -81,7 +81,7 @@ assert.deepEqual(buildArgs, ['--prefix', 'functions', 'run', 'build']);
 assert.equal(deployCommand, 'firebase');
 assert.deepEqual(deployArgs, ['deploy', '--only', deployTarget, '--project', projectId]);
 assert.equal(deployArgs.includes('hosting'), false);
-assert.equal(deployArgs.includes('firestore:indexes'), false);
+assert.ok(deployTarget.split(',').includes('firestore:indexes'));
 assert.equal(deployArgs.includes('production'), false);
 console.log('PASS staging deploy command success contract');
 
