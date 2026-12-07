@@ -36,6 +36,7 @@
     "firebase-tools": "^15.23.0",
     "globals": "17.7.0",
     "prettier": "3.9.6",
+    "react-test-renderer": "19.2.3",
     "typescript": "~6.0.3",
     "typescript-eslint": "8.65.0"
   },
@@ -58,7 +59,7 @@
     "firebase:deploy:staging": "node scripts/firebase_deploy_staging.mjs",
     "test:firebase-deploy-staging": "node scripts/firebase_deploy_staging.test.mjs",
     "test:rules": "firebase emulators:exec --only firestore --project demo-langmate \"node rules-tests/firestore.test.mjs\"",
-    "test:storage-rules": "firebase emulators:exec --only storage --project demo-langmate \"node rules-tests/storage.test.mjs\"",
+    "test:storage-rules": "firebase emulators:exec --only firestore,storage --project demo-langmate \"node rules-tests/storage.test.mjs\"",
     "test:firebase-rules": "npm run test:rules && npm run test:storage-rules",
     "test:functions:unread": "npm --prefix functions run build && firebase emulators:exec --only firestore,functions --project demo-langmate \"node scripts/functions_unread_e2e.mjs\"",
     "test:functions:match": "npm --prefix functions run build && firebase emulators:exec --only firestore,functions --project demo-langmate \"node scripts/functions_match_creation_e2e.mjs\"",
@@ -66,7 +67,8 @@
     "test:account-deletion:unit": "npm --prefix functions run test:account-deletion:unit",
     "test:functions:account-deletion": "npm --prefix functions run build && firebase emulators:exec --only firestore,functions,auth,storage --project demo-langmate \"node scripts/functions_account_deletion_e2e.mjs\"",
     "moderation:fixture": "node scripts/moderation_review_fixture.mjs",
-    "account-deletion:fixture": "node scripts/account_deletion_request_fixture.mjs"
+    "account-deletion:fixture": "node scripts/account_deletion_request_fixture.mjs",
+    "test:profile-recovery": "node scripts/profile_recovery.test.mjs"
   },
   "private": true,
   "overrides": {

@@ -30,6 +30,15 @@ export class ExpoPushProvider implements PushProvider {
     });
     if (!response.ok) throw new Error(`Expo HTTP ${response.status}`);
     const body = (await response.json()) as { data?: ExpoTicket[] };
+    if (
+      !Array.isArray(body.data) ||
+      body.data.length !== targets.length ||
+      body.data.some(
+        (ticket) => !(ticket?.status === 'error' || (ticket?.status === 'ok' && ticket.id)),
+      )
+    ) {
+      throw new Error('Incomplete Expo acceptance response');
+    }
     return targets.map((target, index) => normalizeTicket(target, body.data?.[index]));
   }
 

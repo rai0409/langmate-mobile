@@ -1,3 +1,4 @@
+import { accountsAvailable } from './accountAccess';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import {
@@ -40,39 +41,45 @@ export const incrementUnreadForMessage = onDocumentCreated(
     }
 
     const db = getFirestore();
-    const matchSnapshot = await db.doc(`matches/${matchId}`).get();
-    if (!matchSnapshot.exists) {
-      return;
-    }
+    await db.runTransaction(async (tx) => {
+      const matchSnapshot = await tx.get(db.doc(`matches/${matchId}`));
+      if (!matchSnapshot.exists) {
+        return;
+      }
 
-    const match = matchSnapshot.data() as MatchDocument | undefined;
-    const memberUids = match?.memberUids;
-    if (!isStringArray(memberUids) || !memberUids.includes(senderUid)) {
-      return;
-    }
+      const match = matchSnapshot.data() as MatchDocument | undefined;
+      const memberUids = match?.memberUids;
+      if (!isStringArray(memberUids) || !memberUids.includes(senderUid)) {
+        return;
+      }
 
-    const recipientUids = memberUids.filter((uid) => uid !== senderUid);
-    if (recipientUids.length !== 1) {
-      return;
-    }
+      const recipientUids = memberUids.filter((uid) => uid !== senderUid);
+      if (recipientUids.length !== 1) {
+        return;
+      }
 
-    const recipientUid = recipientUids[0];
-    await db.doc(`matches/${matchId}/memberStates/${recipientUid}`).set(
-      {
-        unreadCount: FieldValue.increment(1),
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true },
-    );
-
-    await createNotificationOutboxRecord({
-      type: NOTIFICATION_TYPE_MESSAGE_RECEIVED,
-      matchId,
-      messageId,
-      senderUid,
-      recipientUid,
-      status: OUTBOX_STATUS_PENDING,
-      deliveryProvider: DELIVERY_PROVIDER_NOT_CONFIGURED,
+      const recipientUid = recipientUids[0];
+      if (!(await accountsAvailable(db, tx, senderUid, recipientUid))) return;
+      if (
+        !(await createNotificationOutboxRecord(tx, {
+          type: NOTIFICATION_TYPE_MESSAGE_RECEIVED,
+          matchId,
+          messageId,
+          senderUid,
+          recipientUid,
+          status: OUTBOX_STATUS_PENDING,
+          deliveryProvider: DELIVERY_PROVIDER_NOT_CONFIGURED,
+        }))
+      )
+        return;
+      tx.set(
+        db.doc(`matches/${matchId}/memberStates/${recipientUid}`),
+        {
+          unreadCount: FieldValue.increment(1),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
     });
   },
 );

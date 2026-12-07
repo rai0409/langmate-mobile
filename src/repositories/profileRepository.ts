@@ -60,11 +60,18 @@ export async function upsertProfile(uid: string, profilePatch: Partial<Profile>)
 export function listenProfile(
   uid: string,
   callback: (profile: Profile | null) => void,
+  onError: (error: Error) => void,
 ): () => void {
   const db = getConfiguredDb();
-  return onSnapshot(doc(db, PROFILES, uid), (snapshot) => {
-    callback(snapshot.exists() ? { ...(snapshot.data() as Profile), uid } : null);
-  });
+  return onSnapshot(
+    doc(db, PROFILES, uid),
+    { includeMetadataChanges: true },
+    (snapshot) => {
+      if (!snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites)
+        callback(snapshot.exists() ? { ...(snapshot.data() as Profile), uid } : null);
+    },
+    onError,
+  );
 }
 
 export const DISCOVER_QUERY_LIMIT = 50;

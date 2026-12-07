@@ -1,3 +1,4 @@
+import { accountsAvailable } from './accountAccess';
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 
@@ -79,6 +80,12 @@ export const createMatchForMutualConnect = onDocumentWritten('swipes/{swipeId}',
       return;
     }
 
+    const current = await transaction.get(afterSnapshot.ref);
+    if (
+      !current.updateTime?.isEqual(afterSnapshot.updateTime!) ||
+      !(await accountsAvailable(db, transaction, fromUid, toUid))
+    )
+      return;
     const timestamp = FieldValue.serverTimestamp();
     const existingCreatedAt = matchSnapshot.exists ? matchSnapshot.data()?.createdAt : undefined;
 

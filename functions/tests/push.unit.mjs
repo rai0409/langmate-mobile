@@ -63,6 +63,6 @@ assert.equal(
     { status: 'processing', leaseExpiresAt: Timestamp.fromMillis(now.toMillis() - 1) },
     now,
   ),
-  true,
+  false,
 );
 console.log('PASS push provider unit tests');

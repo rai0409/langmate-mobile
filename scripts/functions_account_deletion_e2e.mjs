@@ -39,10 +39,12 @@ const req = db.doc(`accountDeletionRequests/${uid}`);
 const now = Date.now();
 const base = (extra = {}) => ({
   uid,
+  requestId: extra.uid ?? uid,
+  requestedBy: extra.uid ?? uid,
   status: 'scheduled',
   scheduledFor: new Date(now - 1),
   nextAttemptAt: new Date(now - 1),
-  requestedAt: new Date(),
+  requestedAt: new Date(now - 2),
   ...extra,
 });
 await req.set(base());
@@ -50,7 +52,15 @@ await db.doc(`profiles/${uid}`).set({ email: 'never-audit@example.test', display
 await db.doc(`profiles/${other}`).set({ displayName: 'Other' });
 await db.doc(`users/${uid}/pushTokens/device`).set({ token: 'secret-token', enabled: true });
 await db.doc(`users/${other}/pushTokens/device`).set({ token: 'other', enabled: true });
-await db.doc('notificationOutbox/pending').set({ recipientUid: uid, status: 'processing' });
+await db
+  .doc('notificationOutbox/pending')
+  .set({ recipientUid: uid, status: 'processing', deliveryPhase: 'claimed' });
+const uncertainPush = db.doc('notificationOutbox/old-dispatch');
+await uncertainPush.set({
+  senderUid: uid,
+  status: 'processing',
+  deliveryAttemptId: 'existing-attempt',
+});
 await db.doc('notificationOutbox/sent').set({ recipientUid: uid, status: 'sent' });
 await db.doc('notificationOutbox/other').set({ recipientUid: other, status: 'sent' });
 await db.doc(`blocks/${uid}_${other}`).set({ blockerUid: uid, blockedUid: other });
@@ -75,6 +85,8 @@ assert.equal(result.status, 'completed');
 assert.equal((await db.doc(`users/${uid}/pushTokens/device`).get()).data().enabled, false);
 assert.equal((await db.doc(`users/${other}/pushTokens/device`).get()).data().enabled, true);
 assert.equal((await db.doc('notificationOutbox/pending').get()).data().status, 'skipped');
+assert.equal((await uncertainPush.get()).get('status'), 'delivery_unknown');
+assert.equal((await uncertainPush.get()).get('deliveryAttemptId'), 'existing-attempt');
 assert.equal((await db.doc('notificationOutbox/sent').get()).data().status, 'sent');
 assert.equal((await db.doc('notificationOutbox/other').get()).data().status, 'sent');
 assert.equal((await db.doc(`profiles/${uid}`).get()).exists, false);
@@ -122,6 +134,45 @@ const noExternal = {
     unexpectedCalls.push('deleteAuth');
   },
 };
+// A malformed intake remains held, with no side effects even when dispatch is called directly.
+const { safeIntake } = await import('../functions/lib/accountAccess.js');
+const invalidRef = db.doc('accountDeletionRequests/invalid-intake');
+const validIntake = {
+  ...base({ uid: invalidRef.id }),
+  lifecycleVersion: 2,
+  requestGeneration: 'v2:' + crypto.randomUUID(),
+  previousGeneration: null,
+  requestedAt: new Date(now - 100),
+  updatedAt: new Date(now - 100),
+};
+for (const [label, patch] of Object.entries({
+  missingDeadline: { scheduledFor: undefined },
+  conflictingDeadline: { nextAttemptAt: new Date(0) },
+  invertedDeadline: { requestedAt: new Date(now + 100) },
+  wrongUid: { uid: other },
+  wrongRequestId: { requestId: other },
+  wrongRequester: { requestedBy: other },
+  invalidGeneration: { requestGeneration: 'v2:invalid' },
+  wrongLegacyGeneration: {
+    lifecycleVersion: undefined,
+    previousGeneration: undefined,
+    requestGeneration: '1:2',
+  },
+  reserved: { externalOperation: 'storage' },
+  cancelled: { status: 'cancelled', cancelledAt: new Date(now) },
+})) {
+  const fixture = Object.fromEntries(
+    Object.entries({ ...validIntake, ...patch }).filter(([, v]) => v !== undefined),
+  );
+  await invalidRef.set(fixture);
+  const before = await invalidRef.get();
+  await processDeletion(invalidRef.id, db, noExternal);
+  const after = await invalidRef.get();
+  assert.ok(after.updateTime.isEqual(before.updateTime), label);
+  assert.equal(safeIntake(after), label === 'cancelled', label);
+  assert.deepEqual(unexpectedCalls, [], label);
+  console.log('PASS invalid claim fenced: ' + label);
+}
 await retry.update({ nextAttemptAt: new Date(0) });
 await processDeletion('retry', db, noExternal);
 assert.equal((await retry.get()).get('attemptCount'), 1);
@@ -165,7 +216,16 @@ await processDeletion('missing-auth', db, {
 });
 assert.equal((await missing.get()).data().status, 'completed');
 const terminal = db.doc('accountDeletionRequests/terminal');
-await terminal.set(base({ uid: 'terminal', attemptCount: MAX_ATTEMPTS - 1 }));
+const terminalWrite = await terminal.set(base({ uid: 'terminal' }));
+await terminal.update({
+  status: 'retryable_failed',
+  attemptCount: MAX_ATTEMPTS - 1,
+  externalOperation: null,
+  leaseOwner: 'previous-owner',
+  leaseExpiresAt: null,
+  processingStartedAt: new Date(now - 2),
+  requestGeneration: terminalWrite.writeTime.seconds + ':' + terminalWrite.writeTime.nanoseconds,
+});
 await processDeletion('terminal', db, {
   deletePrefix: async () => {
     throw new Error('x');
@@ -458,12 +518,25 @@ await events.update({ status: 'cancelled' });
 const batch = db.batch();
 for (let i = 0; i < 101; i++) {
   const ref = db.doc('accountDeletionRequests/future-' + i);
-  batch.set(ref, base({ uid: ref.id, nextAttemptAt: new Date(now + 86400000) }));
+  batch.set(
+    ref,
+    base({
+      uid: ref.id,
+      scheduledFor: new Date(now + 86400000),
+      nextAttemptAt: new Date(now + 86400000),
+    }),
+  );
 }
 const late = db.doc('accountDeletionRequests/zz-due');
 batch.set(late, base({ uid: late.id }));
 const legacyDue = db.doc('accountDeletionRequests/legacy-due');
-batch.set(legacyDue, { uid: legacyDue.id, status: 'scheduled', scheduledFor: new Date(now) });
+batch.set(legacyDue, {
+  uid: legacyDue.id,
+  requestId: legacyDue.id,
+  requestedBy: legacyDue.id,
+  status: 'scheduled',
+  scheduledFor: new Date(now),
+});
 for (let i = 0; i < 101; i++) {
   const ref = db.doc('accountDeletionRequests/held-' + i);
   batch.set(
@@ -495,6 +568,10 @@ for (let i = 0; i < 8; i++) {
   batch.set(ref, base({ uid: ref.id }));
 }
 await batch.commit();
+const failedClaimTime = (await failedClaim.get()).createTime;
+await failedClaim.update({
+  requestGeneration: failedClaimTime.seconds + ':' + failedClaimTime.nanoseconds,
+});
 const recoverable = [];
 for (const status of ['processing', 'retryable_failed']) {
   const ref = db.doc('accountDeletionRequests/recover-' + status);
@@ -641,6 +718,10 @@ await cancel({ generation: gen });
 dispatchGate.resolve();
 await queuedWorker;
 assert.equal((await ref.get()).get('status'), 'cancelled');
+const cancelledVersion = (await ref.get()).updateTime;
+await cancel({ generation: gen });
+assert.ok((await ref.get()).updateTime.isEqual(cancelledVersion));
+console.log('PASS same-generation cancellation replay preserves committed document');
 await assert.rejects(submit({ generation: null }), { code: 'functions/failed-precondition' });
 await submit({ generation: gen });
 const second = await ref.get();
@@ -650,8 +731,67 @@ await assert.rejects(cancel({ generation: gen }), { code: 'functions/failed-prec
 const dueTime = second.get('scheduledFor').toMillis() + 1;
 await processDeletion(user.uid, db, { now: () => dueTime }, gen);
 assert.equal((await ref.get()).get('status'), 'scheduled');
+const {
+  getFirestore: clientFirestore,
+  connectFirestoreEmulator,
+  getDocFromServer,
+} = await import('firebase/firestore');
+const userDb = clientFirestore(app);
+connectFirestoreEmulator(
+  userDb,
+  '127.0.0.1',
+  Number(process.env.FIRESTORE_EMULATOR_HOST.split(':').pop()),
+);
+const { incrementUnreadForMessage } = await import('../functions/lib/unread.js');
+const { createMatchForMutualConnect } = await import('../functions/lib/matchCreation.js');
+const peerUid = 'b02-peer';
+const pairId = [user.uid, peerUid].sort().join('_');
+const forward = db.doc('swipes/' + user.uid + '_' + peerUid);
+const reverse = db.doc('swipes/' + peerUid + '_' + user.uid);
+await forward.set({ fromUid: user.uid, toUid: peerUid, action: 'connect' });
+const oldForward = await forward.get();
+await forward.update({ action: 'skip' });
+await reverse.set({ fromUid: peerUid, toUid: user.uid, action: 'connect' });
+const deliverSwipe = (snap) =>
+  createMatchForMutualConnect.run({ params: { swipeId: forward.id }, data: { after: snap } });
+await deliverSwipe(oldForward);
+const pair = db.doc('matches/' + pairId);
+assert.equal((await pair.get()).exists, false);
+console.log('PASS superseded connect event ignores reversed arrival order');
+
+const preclaimToken = await user.getIdToken();
+const readOwnEntitlement = () => getDocFromServer(doc(userDb, 'entitlements', user.uid));
+await readOwnEntitlement();
+const profileRef = doc(userDb, 'profiles', user.uid);
+const profileData = {
+  uid: user.uid,
+  displayName: 'test',
+  nativeLang: 'ja',
+  targetLang: 'en',
+  level: 'intermediate',
+  learningGoal: 'daily_conversation',
+  bio: 'hi',
+  interests: [],
+  availableTimes: [],
+  isDiscoverable: true,
+};
+await setDoc(profileRef, profileData);
 const entered = Promise.withResolvers();
 const resume = Promise.withResolvers();
+// Force an SDK transaction retry across a real worker claim. A queued normal
+// write from the aborted attempt must not survive the second authorization read.
+const { accountsAvailable } = await import('../functions/lib/accountAccess.js');
+const observedNormal = Promise.withResolvers();
+const sentinel = db.doc('matches/b02-retry/memberStates/' + user.uid);
+let attempts = 0;
+const applying = db.runTransaction(async (tx) => {
+  if (++attempts > 1) await entered.promise;
+  if (!(await accountsAvailable(db, tx, user.uid))) return;
+  tx.set(sentinel, { unreadCount: 1 });
+  observedNormal.resolve();
+  throw Object.assign(new Error('retry across claim'), { code: 10 });
+});
+await observedNormal.promise;
 const worker = processDeletion(
   user.uid,
   db,
@@ -670,6 +810,38 @@ const worker = processDeletion(
 );
 await entered.promise;
 try {
+  await applying;
+  assert.equal(attempts, 2);
+  assert.equal((await sentinel.get()).exists, false);
+  console.log('PASS Admin transaction retry rechecks real deletion claim');
+  await forward.update({ action: 'connect' });
+  await deliverSwipe(await forward.get());
+  assert.equal((await pair.get()).exists, false);
+  const chatId = 'b02-chat';
+  await db.doc('matches/' + chatId).set({ memberUids: [peerUid, user.uid] });
+  const msg = db.doc('matches/' + chatId + '/messages/b02');
+  await msg.set({ fromUid: peerUid });
+  const messageEvent = { params: { matchId: chatId, messageId: msg.id }, data: await msg.get() };
+  await incrementUnreadForMessage.run(messageEvent);
+  await incrementUnreadForMessage.run(messageEvent);
+  assert.equal(
+    (await db.doc('matches/' + chatId + '/memberStates/' + user.uid).get()).exists,
+    false,
+  );
+  assert.equal(
+    (await db.doc('notificationOutbox/message_received:' + chatId + ':b02:' + user.uid).get())
+      .exists,
+    false,
+  );
+  console.log(
+    'PASS post-claim match, unread and outbox suppressed for delayed and duplicate deliveries',
+  );
+
+  assert.equal((await db.doc('profiles/' + user.uid).get()).get('isDiscoverable'), false);
+  await assert.rejects(setDoc(profileRef, profileData), { code: 'permission-denied' });
+  await assert.rejects(readOwnEntitlement(), { code: 'permission-denied' });
+  assert.equal(await user.getIdToken(), preclaimToken);
+  console.log('PASS same Auth emulator ID token loses personal read at claim');
   await assert.rejects(cancel({ generation: second.get('requestGeneration') }), {
     code: 'functions/failed-precondition',
   });

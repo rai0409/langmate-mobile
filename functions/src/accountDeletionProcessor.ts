@@ -3,7 +3,6 @@ import {
   FieldValue,
   Timestamp,
   getFirestore,
-  type DocumentData,
   type DocumentReference,
   type DocumentSnapshot,
   type Firestore,
@@ -17,6 +16,10 @@ import { getStorage } from 'firebase-admin/storage';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 
+import { generationOf, snapshotGeneration, safeIntake } from './accountAccess';
+import { interruptedDelivery } from './notificationOutbox';
+export { snapshotGeneration } from './accountAccess';
+
 export const GRACE_PERIOD_MS = Number(
   process.env.ACCOUNT_DELETION_GRACE_MS ?? 7 * 24 * 60 * 60 * 1000,
 );
@@ -27,27 +30,24 @@ const PAGE_SIZE = 100;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 16);
 export const backoffMs = (n: number) => Math.min(3600000, 30000 * 2 ** Math.max(0, n - 1));
 
-function generationOf(time: Timestamp) {
-  return time.seconds + ':' + time.nanoseconds;
-}
-
-export function snapshotGeneration(snap: DocumentSnapshot): string | undefined {
-  if (!snap.exists || !snap.createTime) return undefined;
-  const version = snap.get('lifecycleVersion');
-  if (version === undefined) return generationOf(snap.createTime);
-  const generation = snap.get('requestGeneration');
-  return version === 2 &&
-    typeof generation === 'string' &&
-    /^v2:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(generation)
-    ? generation
-    : undefined;
-}
-
 function millis(value: Timestamp | undefined) {
-  return typeof value?.toMillis === 'function' ? value.toMillis() : NaN;
+  return value instanceof Timestamp ? value.toMillis() : NaN;
 }
 
-export function canClaimDeletion(d: DocumentData, now = Date.now()): boolean {
+export function canClaimDeletion(snap: DocumentSnapshot, now = Date.now()): boolean {
+  const d = snap.data();
+  const generation = snapshotGeneration(snap);
+  if (
+    !d ||
+    !generation ||
+    d.uid !== snap.id ||
+    d.requestId !== snap.id ||
+    d.requestedBy !== snap.id ||
+    !(d.scheduledFor instanceof Timestamp) ||
+    d.scheduledFor.toMillis() > now ||
+    (d.requestGeneration !== undefined && d.requestGeneration !== generation)
+  )
+    return false;
   if (d.externalOperation != null || d.completedAt != null || d.cancelledAt != null) return false;
   const attempt = d.attemptCount === undefined ? 0 : d.attemptCount;
   if (!Number.isSafeInteger(attempt) || attempt < 0 || attempt >= MAX_ATTEMPTS) return false;
@@ -60,21 +60,13 @@ export function canClaimDeletion(d: DocumentData, now = Date.now()): boolean {
       typeof d.leaseOwner === 'string' &&
       d.leaseOwner.length > 0 &&
       d.leaseOwner !== 'worker' &&
-      Number.isFinite(millis(d.processingStartedAt));
+      d.processingStartedAt instanceof Timestamp;
     if (!knownOwner) return false;
     return d.status === 'processing'
       ? millis(d.leaseExpiresAt) <= now
       : d.leaseExpiresAt === null && millis(d.nextAttemptAt) <= now;
   }
-  if (
-    d.status !== 'scheduled' ||
-    d.leaseOwner != null ||
-    d.processingStartedAt != null ||
-    d.leaseExpiresAt != null
-  )
-    return false;
-  const due = d.nextAttemptAt === undefined ? d.scheduledFor : d.nextAttemptAt;
-  return millis(due) <= now && (d.scheduledFor === undefined || millis(d.scheduledFor) <= now);
+  return d.status === 'scheduled' && safeIntake(snap);
 }
 
 export type DeletionTestAdapter = {
@@ -99,15 +91,14 @@ async function claimRequest(
     const snap = await tx.get(ref);
     const data = snap.data();
     const time = now();
-    if (!data || data.uid !== ref.id || !snap.createTime || !canClaimDeletion(data, time))
-      return null;
-    const generation = snapshotGeneration(snap);
-    if (!generation) return null;
-    if (
-      (expectedGeneration !== undefined && expectedGeneration !== generation) ||
-      (data.requestGeneration !== undefined && data.requestGeneration !== generation)
-    )
-      return null;
+    if (!data || !canClaimDeletion(snap, time)) return null;
+    const generation = snapshotGeneration(snap)!;
+    if (expectedGeneration !== undefined && expectedGeneration !== generation) return null;
+    // Discovery queries cannot join each profile to its owner's deletion request.
+    const profile = db.doc('profiles/' + ref.id);
+    if ((await tx.get(profile)).get('isDiscoverable') === true) {
+      tx.update(profile, { isDiscoverable: false });
+    }
     const attempt = (data.attemptCount ?? 0) + 1;
     tx.update(ref, {
       status: 'processing',
@@ -233,13 +224,13 @@ export async function processDeletion(
       }),
     );
     await adapter?.observe?.('outbox');
-    await eachPage(
-      db.collection('notificationOutbox').where('recipientUid', '==', uid),
-      (tx, doc) => {
-        if (doc.get('status') !== 'sent')
-          tx.update(doc.ref, { status: 'skipped', terminalReason: 'account_deleted' });
-      },
-    );
+    for (const field of ['recipientUid', 'senderUid']) {
+      await eachPage(db.collection('notificationOutbox').where(field, '==', uid), (tx, doc) => {
+        const status = doc.get('status');
+        if (['pending', 'processing', 'retryable_failed'].includes(status))
+          tx.update(doc.ref, interruptedDelivery(status, doc.get('deliveryPhase')));
+      });
+    }
     await adapter?.observe?.('storage');
     await reserveExternal('storage');
     const images = adapter?.deletePrefix
@@ -309,8 +300,7 @@ export async function processDueRequests(db: Firestore, adapter?: DeletionTestAd
       const due = page.docs.filter(
         (s) =>
           (!legacyScheduledOnly || s.get('nextAttemptAt') === undefined) &&
-          snapshotGeneration(s) !== undefined &&
-          canClaimDeletion(s.data(), cutoff.toMillis()),
+          canClaimDeletion(s, cutoff.toMillis()),
       );
       for (let start = 0; start < due.length; start += SCHEDULER_CONCURRENCY) {
         const group = due.slice(start, start + SCHEDULER_CONCURRENCY);

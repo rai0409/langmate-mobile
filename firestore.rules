@@ -42,12 +42,35 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function signedIn() {
-      return request.auth != null;
+    function safeIntake(d, uid) {
+      return d.keys().hasOnly([
+          'uid', 'requestId', 'requestedBy', 'status', 'reasonCategory', 'retentionPolicyVersion',
+          'requestedAt', 'updatedAt', 'scheduledFor', 'nextAttemptAt', 'cancelledAt',
+          'requestGeneration', 'lifecycleVersion', 'previousGeneration'
+        ])
+        && d.uid == uid && d.requestId == uid && d.requestedBy == uid
+        && d.scheduledFor is timestamp
+        && ((d.status == 'scheduled' && d.get('cancelledAt', null) == null)
+          || (d.status == 'cancelled' && d.cancelledAt is timestamp))
+        && (!('nextAttemptAt' in d) || (d.nextAttemptAt is timestamp && d.nextAttemptAt == d.scheduledFor))
+        && ((!('lifecycleVersion' in d) && !('previousGeneration' in d) && (!('requestGeneration' in d)
+          || d.requestGeneration.matches('^[0-9]+:[0-9]+$')))
+          || (d.lifecycleVersion == 2 && d.requestGeneration.matches('^v2:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+            && d.nextAttemptAt == d.scheduledFor && d.requestedAt is timestamp && d.scheduledFor >= d.requestedAt && d.updatedAt is timestamp
+            && (d.previousGeneration == null || d.previousGeneration is string)));
+    }
+
+    function canUseAccount(uid) {
+      let path = /databases/$(database)/documents/accountDeletionRequests/$(uid);
+      return !exists(path) || safeIntake(get(path).data, uid);
+    }
+
+    function activeAccount() {
+      return request.auth != null && canUseAccount(request.auth.uid);
     }
 
     function isMember(memberUids) {
-      return signedIn() && request.auth.uid in memberUids;
+      return activeAccount() && request.auth.uid in memberUids;
     }
 
     // A block applies in either direction. Keep this as direct document
@@ -61,6 +84,7 @@ service cloud.firestore {
 
     function matchIsBlocked(memberUids) {
       return memberUids.size() != 2
+        || !canUseAccount(memberUids[0]) || !canUseAccount(memberUids[1])
         || isBlockedBetween(memberUids[0], memberUids[1]);
     }
 
@@ -98,11 +122,11 @@ service cloud.firestore {
             || request.resource.data.updatedAt is timestamp);
       }
       // Owner reads own profile; any signed-in user reads discoverable ones.
-      allow read: if signedIn()
+      allow read: if activeAccount()
         && (request.auth.uid == uid || resource.data.isDiscoverable == true);
       // Only the owner may write, and the embedded uid must match the doc id
       // (covers both create and the merge-based edit-profile update).
-      allow create, update: if signedIn()
+      allow create, update: if activeAccount()
         && request.auth.uid == uid
         && validProfile();
       allow delete: if false;
@@ -126,10 +150,10 @@ service cloud.firestore {
           && request.resource.data.platform in ['ios', 'android']
           && request.resource.data.enabled is bool;
       }
-      allow get: if signedIn() && request.auth.uid == uid;
+      allow get: if activeAccount() && request.auth.uid == uid;
       allow list: if false;
-      allow create: if signedIn() && request.auth.uid == uid && validPushTokenFields();
-      allow update: if signedIn() && request.auth.uid == uid
+      allow create: if activeAccount() && request.auth.uid == uid && validPushTokenFields();
+      allow update: if activeAccount() && request.auth.uid == uid
         && validPushTokenFields()
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.deviceId == resource.data.deviceId
@@ -147,10 +171,11 @@ service cloud.firestore {
     match /swipes/{swipeId} {
       // Only the swiping user writes; fromUid cannot be spoofed; the doc id
       // must equal fromUid_toUid; action is constrained to the app's values.
-      allow create, update: if signedIn()
+      allow create, update: if activeAccount()
         && request.resource.data.keys().hasOnly(['fromUid', 'toUid', 'action', 'createdAt'])
         && request.resource.data.fromUid == request.auth.uid
         && request.resource.data.toUid is string
+        && canUseAccount(request.resource.data.toUid)
         && request.resource.data.toUid != request.auth.uid
         && request.resource.data.action in ['connect', 'skip']
         && request.resource.data.createdAt is timestamp
@@ -162,12 +187,12 @@ service cloud.firestore {
       // may not exist yet, so allow a get on a non-existent swipe (returns
       // "not found", leaks nothing). For an existing swipe, only the two
       // parties may read it.
-      allow get: if signedIn()
+      allow get: if activeAccount()
         && (resource == null
             || resource.data.fromUid == request.auth.uid
             || resource.data.toUid == request.auth.uid);
       // The app never lists swipes; if it ever does, restrict to a party.
-      allow list: if signedIn()
+      allow list: if activeAccount()
         && (resource.data.fromUid == request.auth.uid
             || resource.data.toUid == request.auth.uid);
       allow delete: if false;
@@ -180,7 +205,7 @@ service cloud.firestore {
       // The Connect flow may wait on this deterministic doc before it exists,
       // so allow a get on a non-existent match (returns "not found", leaks
       // nothing). For an existing match, only members may read it.
-      allow get: if signedIn()
+      allow get: if activeAccount()
         && (resource == null || request.auth.uid in resource.data.memberUids);
       // The Matches screen lists via where(memberUids array-contains uid);
       // members only (the query constraint guarantees membership).
@@ -243,15 +268,15 @@ service cloud.firestore {
             && validMemberStateValues();
         }
 
-        allow read: if signedIn()
+        allow read: if activeAccount()
           && request.auth.uid == uid
           && uid in matchMembers();
         // Clients may only write their own member state. Recipient unread
         // increments are server-authority work handled by Functions/Admin SDK.
-        allow create: if signedIn()
+        allow create: if activeAccount()
           && uid in matchMembers()
           && ownMemberStateWrite();
-        allow update: if signedIn()
+        allow update: if activeAccount()
           && uid in matchMembers()
           && ownMemberStateWrite();
         allow delete: if false;
@@ -262,7 +287,7 @@ service cloud.firestore {
     // entitlements/{uid} — optional read-only client entitlement.
     // ----------------------------------------------------------
     match /entitlements/{uid} {
-      allow get: if signedIn() && request.auth.uid == uid;
+      allow get: if activeAccount() && request.auth.uid == uid;
       allow list, create, update, delete: if false;
     }
 
@@ -271,14 +296,14 @@ service cloud.firestore {
     // ----------------------------------------------------------
     match /blocks/{blockId} {
       // Only the blocker creates their own block; doc id must match contents.
-      allow create: if signedIn()
+      allow create: if activeAccount()
         && request.resource.data.blockerUid == request.auth.uid
         && request.resource.data.blockedUid is string
         && request.resource.data.blockedUid != request.auth.uid
         && blockId == request.resource.data.blockerUid + '_' + request.resource.data.blockedUid;
       // Re-blocking the same pair is allowed, but a block document can never
       // be repurposed to point at another pair.
-      allow update: if signedIn()
+      allow update: if activeAccount()
         && request.resource.data.blockerUid == request.auth.uid
         && request.resource.data.blockerUid == resource.data.blockerUid
         && request.resource.data.blockedUid == resource.data.blockedUid
@@ -287,7 +312,7 @@ service cloud.firestore {
         && blockId == request.resource.data.blockerUid + '_' + request.resource.data.blockedUid;
       // Both sides may read (two-direction block filtering needs the blocked
       // user to see the incoming block).
-      allow read: if signedIn()
+      allow read: if activeAccount()
         && (resource.data.blockerUid == request.auth.uid
             || resource.data.blockedUid == request.auth.uid);
       // No unblock flow exists in the app yet.
@@ -298,7 +323,7 @@ service cloud.firestore {
     // reports/{autoId} — append-only from clients.
     // ----------------------------------------------------------
     match /reports/{reportId} {
-      allow create: if signedIn()
+      allow create: if activeAccount()
         && request.resource.data.keys().hasOnly([
           'reporterUid', 'reportedUid', 'reason', 'details', 'createdAt'
         ])
@@ -336,7 +361,7 @@ service cloud.firestore {
     // accountDeletionRequests/{uid} — non-destructive request intake.
     // ----------------------------------------------------------
     match /accountDeletionRequests/{uid} {
-      allow get: if signedIn() && request.auth.uid == uid;
+      allow get: if request.auth != null && request.auth.uid == uid;
       allow list, write: if false;
     }
 

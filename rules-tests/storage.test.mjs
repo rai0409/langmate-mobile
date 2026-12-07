@@ -1,10 +1,11 @@
+import { doc, setDoc, deleteDoc } from 'firebase/firestore';
 import { readFileSync } from 'node:fs';
 import {
   assertFails,
   assertSucceeds,
   initializeTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { deleteObject, getBytes, ref, uploadBytes } from 'firebase/storage';
+import { deleteObject, getBytes, ref, uploadBytes, uploadBytesResumable } from 'firebase/storage';
 
 const ALICE = 'alice';
 const BOB = 'bob';
@@ -106,4 +107,76 @@ await check(
   uploadBytes(ref(storage(ALICE), path()), bytes(5 * 1024 * 1024 + 1), jpeg()),
   false,
 );
+for (const [status, allowed] of [
+  ['scheduled', true],
+  ['processing', false],
+  ['cancelled', true],
+  ['completed', false],
+]) {
+  await testEnv.withSecurityRulesDisabled((ctx) =>
+    setDoc(doc(ctx.firestore(), 'accountDeletionRequests', ALICE), {
+      uid: ALICE,
+      requestId: ALICE,
+      requestedBy: ALICE,
+      scheduledFor: new Date(),
+      status,
+      ...(status === 'cancelled' ? { cancelledAt: new Date() } : {}),
+    }),
+  );
+  await check(
+    status + ' avatar upload',
+    uploadBytes(ref(storage(ALICE), path()), bytes(), jpeg()),
+    allowed,
+  );
+}
+// Pause a live SDK resumable transfer between chunks. The emulator result is
+// observational: production resumable-session and download-token behavior need staging.
+const resetRequest = () =>
+  testEnv.withSecurityRulesDisabled((ctx) =>
+    deleteDoc(doc(ctx.firestore(), 'accountDeletionRequests', ALICE)),
+  );
+await resetRequest();
+const race = uploadBytesResumable(ref(storage(ALICE), path()), bytes(4 * 1024 * 1024), jpeg());
+let crossedClaim = false;
+let transition;
+race.on('state_changed', (snap) => {
+  if (
+    transition ||
+    snap.bytesTransferred <= 0 ||
+    snap.bytesTransferred >= snap.totalBytes ||
+    !race.pause()
+  )
+    return;
+  transition = testEnv
+    .withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'accountDeletionRequests', ALICE), {
+        uid: ALICE,
+        status: 'processing',
+      });
+      await deleteObject(ref(ctx.storage(), path()));
+      crossedClaim = true;
+    })
+    .finally(() => race.resume());
+});
+try {
+  await race;
+} catch (error) {
+  if (error.code !== 'storage/unauthorized') throw error;
+}
+await transition;
+if (crossedClaim) {
+  let orphan = false;
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    try {
+      await getBytes(ref(ctx.storage(), path()));
+      orphan = true;
+    } catch (error) {
+      if (error.code === 'storage/object-not-found') return;
+      throw error;
+    }
+  });
+  if (orphan) throw new Error('resumable upload recreated a deleted avatar');
+  console.log('OBSERVED resumable upload after processing transition; residual object=' + orphan);
+} else throw new Error('Emulator did not exercise the intermediate resumable transfer');
+
 await testEnv.cleanup();

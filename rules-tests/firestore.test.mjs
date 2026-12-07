@@ -10,6 +10,10 @@ import {
 import {
   doc,
   getDoc,
+  disableNetwork,
+  enableNetwork,
+  getDocFromServer,
+  runTransaction,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -1169,6 +1173,129 @@ await check(
 );
 
 // =========================================================
+await testEnv.clearFirestore();
+const session = aliceDb();
+const ownerProfile = doc(session, 'profiles', ALICE);
+const intake = {
+  uid: ALICE,
+  requestId: ALICE,
+  requestedBy: ALICE,
+  scheduledFor: new Date(),
+  status: 'scheduled',
+};
+const state = (overrides) =>
+  seed((db) => setDoc(doc(db, 'accountDeletionRequests', ALICE), { ...intake, ...overrides }));
+await state({});
+const v2 = {
+  lifecycleVersion: 2,
+  requestGeneration: 'v2:10000000-1000-4000-8000-000000000001',
+  previousGeneration: null,
+  requestedAt: intake.scheduledFor,
+  updatedAt: new Date(),
+  nextAttemptAt: intake.scheduledFor,
+};
+await state(v2);
+await check('current UUID scheduled access', 'allow', setDoc(ownerProfile, profile(ALICE, true)));
+await state({ ...v2, nextAttemptAt: null });
+await check(
+  'invalid V2 deadline denies access',
+  'deny',
+  setDoc(ownerProfile, profile(ALICE, true)),
+);
+await state({});
+await check('scheduled profile create', 'allow', setDoc(ownerProfile, profile(ALICE, true)));
+await disableNetwork(session);
+const queued = setDoc(ownerProfile, profile(ALICE, true));
+await state({ status: 'processing' });
+await enableNetwork(session);
+await check('queued write rejected on reconnect', 'deny', queued);
+await check('pre-claim session profile update', 'deny', updateDoc(ownerProfile, { bio: 'hello' }));
+await check('processing profile get', 'deny', getDocFromServer(ownerProfile));
+await check('processing list', 'deny', getDocs(collection(session, 'profiles')));
+await check(
+  'processing transaction',
+  'deny',
+  runTransaction(session, async (tx) => {
+    tx.set(ownerProfile, profile(ALICE, true));
+  }),
+);
+await seed((db) => deleteDoc(doc(db, 'profiles', ALICE)));
+await check('processing profile recreation', 'deny', setDoc(ownerProfile, profile(ALICE, true)));
+await check(
+  'processing status get',
+  'allow',
+  getDoc(doc(session, 'accountDeletionRequests', ALICE)),
+);
+await seed((db) => setDoc(doc(db, 'matches', 'pair'), { memberUids: [ALICE, BOB] }));
+for (const [label, allow] of [
+  ['processing', 'deny'],
+  ['cancelled', 'allow'],
+]) {
+  if (label === 'cancelled') await state({ status: 'cancelled', cancelledAt: new Date() });
+  for (const action of ['skip', 'connect'])
+    await check(
+      label + ' ' + action,
+      allow,
+      setDoc(doc(session, 'swipes', 'alice_bob'), {
+        fromUid: ALICE,
+        toUid: BOB,
+        createdAt: new Date(),
+        action,
+      }),
+    );
+  const batch = writeBatch(session);
+  batch.set(doc(session, 'matches', 'pair', 'messages', 'one'), {
+    fromUid: ALICE,
+    text: 'hello',
+    createdAt: new Date(),
+  });
+  batch.update(doc(session, 'matches', 'pair'), { lastMessage: 'hello' });
+  await check(label + ' chat batch', allow, batch.commit());
+  await check(
+    label + ' token registration',
+    allow,
+    setDoc(doc(session, 'users', ALICE, 'pushTokens', 'device'), pushToken(ALICE, 'device')),
+  );
+}
+await check('cancelled profile restored', 'allow', setDoc(ownerProfile, profile(ALICE, true)));
+for (const bad of [
+  { status: 'retryable_failed' },
+  { status: 'permanently_failed' },
+  { status: 'completed' },
+  { status: 'unknown' },
+  { requestedBy: BOB },
+  { externalOperation: 'storage' },
+  { status: 'cancelled', cancelledAt: new Date(), attemptCount: 1 },
+]) {
+  await state(bad);
+  await check(
+    'held profile write ' + JSON.stringify(bad),
+    'deny',
+    setDoc(ownerProfile, profile(ALICE, true)),
+  );
+}
+await state({ status: 'processing' });
+const peer = bobDb();
+await check(
+  'peer block of processing user',
+  'allow',
+  setDoc(doc(peer, 'blocks', 'bob_alice'), {
+    blockerUid: BOB,
+    blockedUid: ALICE,
+    createdAt: new Date(),
+  }),
+);
+await check(
+  'peer report of processing user',
+  'allow',
+  addDoc(collection(peer, 'reports'), {
+    reporterUid: BOB,
+    reportedUid: ALICE,
+    reason: 'spam',
+    createdAt: new Date(),
+  }),
+);
+
 await testEnv.cleanup();
 console.log(`\nRules tests: ${passed} passed, ${failed} failed`);
 if (failed > 0) {

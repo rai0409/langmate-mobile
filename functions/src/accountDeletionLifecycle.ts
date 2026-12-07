@@ -2,25 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { onCall, HttpsError, type CallableRequest } from 'firebase-functions/v2/https';
-import { GRACE_PERIOD_MS, snapshotGeneration } from './accountDeletionProcessor';
+import { GRACE_PERIOD_MS } from './accountDeletionProcessor';
 
-// Only these intake fields are safe to replace after an explicit cancellation.
-const intakeFields = new Set([
-  'uid',
-  'requestId',
-  'requestedBy',
-  'status',
-  'reasonCategory',
-  'retentionPolicyVersion',
-  'requestedAt',
-  'updatedAt',
-  'scheduledFor',
-  'nextAttemptAt',
-  'cancelledAt',
-  'requestGeneration',
-  'lifecycleVersion',
-  'previousGeneration',
-]);
+import { safeIntake } from './accountAccess';
 
 export function requireRecentAuth(token: { auth_time?: unknown }, now: number) {
   const value = token.auth_time;
@@ -54,16 +38,7 @@ export async function changeRequest(
     const time = now();
     if (!cancel) requireRecentAuth(token, time);
     if (d) {
-      if (
-        Object.keys(d).some((key) => !intakeFields.has(key)) ||
-        d.uid !== uid ||
-        d.requestedBy !== uid ||
-        d.requestId !== uid ||
-        !snapshotGeneration(snap) ||
-        (d.requestGeneration !== undefined && d.requestGeneration !== snapshotGeneration(snap)) ||
-        !(d.scheduledFor instanceof Timestamp)
-      )
-        conflict();
+      if (!safeIntake(snap)) conflict();
       const generation = d.requestGeneration ?? null;
       if (d.status === 'scheduled' && d.cancelledAt == null) {
         if (cancel) {
@@ -76,6 +51,13 @@ export async function changeRequest(
         } else if (expected !== null && expected !== d.previousGeneration) conflict();
         return;
       }
+      if (
+        cancel &&
+        d.status === 'cancelled' &&
+        d.cancelledAt instanceof Timestamp &&
+        expected === generation
+      )
+        return;
       if (
         d.status !== 'cancelled' ||
         !(d.cancelledAt instanceof Timestamp) ||
