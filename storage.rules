@@ -2,8 +2,31 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
-    function signedIn() {
-      return request.auth != null;
+    function safeIntake(d, uid) {
+      return d.keys().hasOnly([
+          'uid', 'requestId', 'requestedBy', 'status', 'reasonCategory', 'retentionPolicyVersion',
+          'requestedAt', 'updatedAt', 'scheduledFor', 'nextAttemptAt', 'cancelledAt',
+          'requestGeneration', 'lifecycleVersion', 'previousGeneration'
+        ])
+        && d.uid == uid && d.requestId == uid && d.requestedBy == uid
+        && d.scheduledFor is timestamp
+        && ((d.status == 'scheduled' && d.get('cancelledAt', null) == null)
+          || (d.status == 'cancelled' && d.cancelledAt is timestamp))
+        && (!('nextAttemptAt' in d) || (d.nextAttemptAt is timestamp && d.nextAttemptAt == d.scheduledFor))
+        && ((!('lifecycleVersion' in d) && !('previousGeneration' in d) && (!('requestGeneration' in d)
+          || d.requestGeneration.matches('^[0-9]+:[0-9]+$')))
+          || (d.lifecycleVersion == 2 && d.requestGeneration.matches('^v2:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$')
+            && d.nextAttemptAt == d.scheduledFor && d.requestedAt is timestamp && d.scheduledFor >= d.requestedAt && d.updatedAt is timestamp
+            && (d.previousGeneration == null || d.previousGeneration is string)));
+    }
+
+    function canUseAccount(uid) {
+      let path = /databases/(default)/documents/accountDeletionRequests/$(uid);
+      return !firestore.exists(path) || safeIntake(firestore.get(path).data, uid);
+    }
+
+    function activeAccount() {
+      return request.auth != null && canUseAccount(request.auth.uid);
     }
 
     function validAvatarUpload() {
@@ -14,11 +37,11 @@ service firebase.storage {
 
     match /profilePhotos/{uid}/avatar.jpg {
       // Profile screens are available only after authentication.
-      allow read: if signedIn();
-      allow create, update: if signedIn()
+      allow read: if activeAccount() && canUseAccount(uid);
+      allow create, update: if activeAccount()
         && request.auth.uid == uid
         && validAvatarUpload();
-      allow delete: if signedIn() && request.auth.uid == uid;
+      allow delete: if activeAccount() && request.auth.uid == uid;
     }
 
     match /{allPaths=**} {

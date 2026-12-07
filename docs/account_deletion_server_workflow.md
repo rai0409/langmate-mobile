@@ -52,7 +52,7 @@ idempotent Firestore cleanup under a new fenced attempt.
 ## Compatibility, recovery and rollback
 
 - A legacy scheduled request with a valid server due timestamp can acquire its first V2
-  generation. When both timestamps exist, respect both. Missing or malformed deadlines
+  worker lease. The generation remains tied to createTime. Both deadlines must agree when present. Missing scheduledFor or malformed deadlines
   are held. Requested documents need the matching create event. An operator must reconcile
   a missed event against its original server timestamps.
 - Leave legacy processing/failed records without verifiable V2 ownership, uncertain external
@@ -75,8 +75,14 @@ idempotent Firestore cleanup under a new fenced attempt.
 6. 停止前から期限超過の未 claim 要求、停止中に期限が来た要求、復旧直後に期限が来る要求を含め、取消不能期間に影響された全 scheduled 世代を照合する。各対象者への案内と利用可能な取消経路の確認後から、設定済みの通常の猶予期間を丸ごと確保する。個別期限延長ツールを前提にせず、最後の対象者の期間満了まで全 dispatch を停止する。新たな取消障害があれば復旧後に起算し直す。通知到達・利用可能性・十分な期間を証明できない要求は保留する。
 7. 再開責任者は対象世代の再突合、取消済み除外、残存予約・保留の隔離、全索引 READY、旧起動経路の閉鎖、正常な取消と猶予満了を記録して再開を判断する。一条件でも未達なら再開禁止。再開後は overdue 件数、claim、失敗、予約、監査を監視し、不一致で直ちに再停止する。
 
+旧形式の requestGeneration が保存されている場合、Admin SDK は実際の createTime と照合する。Firestore・Storage Rules とクライアントは形式だけを検査できる。切替前に信頼された管理環境で旧世代の値と createTime を突合し、不一致を隔離する。突合・隔離を完了するまで通常利用を開放しない。
+
 **本番配備阻害事項**　firebase.json は対象を宣言し、staging スクリプトは Rules・索引・Storage・Functions を一括配備する。CI は検証用で、worker 内に dispatch 停止スイッチはない。切替をまたぐ停止保証、排出・再配信確認、個別隔離、利用者への案内・猶予の追跡、段階配備と再開承認はリポジトリだけでは実現できない。運用側で権限・手段・証跡を整え、隔離環境で検証するまで本番配備不可。
 
 **復旧とロールバック**　取消失敗、世代不一致、予期しない起動・予約・監査欠落を検知したら新規 dispatch を閉じ、再度排出・棚卸しする。直接書込み禁止を保ち、対応 Callable とクライアントの修正版で取消を復旧し、猶予を再確保する。旧 worker に戻すには新 worker・保留イベントの排出と、新世代・予約付き・不確定要求の旧 worker からの隔離を証明する。証明不能ならロールバックも再開も禁止。削除済みデータはコードを戻しても復元できない。
 
-PR-02B は処理中の Firestore/Storage アクセスと取消後の復帰、PR-02C は共有データ・安全記録の保持期限と最終的な削除完了条件を扱う。
+## PR-02B のアクセス制御と再開条件
+
+通常操作は要求なし、または受付情報だけを持つ正規の scheduled / cancelled で許可する。claim は推薦表示を同じ transaction で閉じる。旧処理中の公開プロフィールは切替前に個別照合する。本人の要求 get は処理中も許可する。他の利用者のブロック・通報、共有履歴、自分の未読状態は既存権限を維持する。本人の要求・完了記録を削除する TTL、管理処理、UID 再利用を禁止する。不存在から過去の要求の消失を識別できない。
+
+旧 Functions を排出する対象にマッチ・未読・outbox・Push と receipt を含める。既存の URL、稼働中の旧アップロード、外部送信済みの Push は Firestore commit で失効しない。Storage Rules が既定 Firestore を参照する IAM 権限と実転送の終了を隔離環境で確認する。残存セッション・配送履歴・保留要求の照合が完了するまで dispatch 再開禁止。完了記録は worker が観測した世代の処理を示し、後着画像を含む完全消去の証拠として使用しない。PR-02C は最終照合、共有データ・安全記録の保持期限と通知条件を扱う。

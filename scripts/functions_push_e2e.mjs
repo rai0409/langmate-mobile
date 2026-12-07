@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { FakePushProvider } from '../functions/lib/push/fakeProvider.js';
 import { processOutboxById, processReceipts } from '../functions/lib/pushProcessor.js';
@@ -33,10 +34,11 @@ const waitFor = async (ref, predicate) => {
 const prepareManual = async (ref, value) => {
   await ref.set({ ...value, status: 'processing', leaseExpiresAt: new Date(Date.now() + 60_000) });
   // The create trigger sees an active processing lease and exits. Only after
-  // that invocation has had a chance to read do we expire the lease for the
+  // that invocation has had a chance to read do we enable a due retry for the
   // explicit in-process provider injection below; we never expose pending.
   await new Promise((resolve) => setTimeout(resolve, 300));
   await ref.update({
+    status: 'retryable_failed',
     leaseExpiresAt: new Date(Date.now() - 1),
     nextAttemptAt: new Date(Date.now() - 1),
   });
@@ -105,3 +107,78 @@ await processReceipts(db, new FakePushProvider('receipt-invalid'));
 if ((await db.doc(`users/${recipient}/pushTokens/device-a`).get()).data().enabled !== false)
   throw new Error('receipt invalid token was not disabled');
 console.log('PASS functions push E2E');
+// The fake provider holds its response while a trusted processing transition commits.
+const inFlight = db.collection('notificationOutbox').doc('push-e2e-claim-race');
+await prepareManual(inFlight, base('claim-race'));
+const device = db.doc(`users/${recipient}/pushTokens/device-a`);
+await device.update({ enabled: true });
+const started = Promise.withResolvers();
+const release = Promise.withResolvers();
+const fake = new FakePushProvider('invalid');
+const sending = processOutboxById(db, inFlight.id, {
+  name: fake.name,
+  sendPushBatch: async (...args) => {
+    started.resolve();
+    await release.promise;
+    return fake.sendPushBatch(...args);
+  },
+});
+await started.promise;
+try {
+  await db
+    .doc('accountDeletionRequests/' + recipient)
+    .set({ uid: recipient, status: 'processing' });
+  await inFlight.update({ status: 'skipped', terminalReason: 'account_deleted' });
+} finally {
+  release.resolve();
+}
+await sending;
+if (!(await device.get()).get('enabled') || (await inFlight.get()).get('status') !== 'skipped')
+  throw new Error('late delivery changed held recipient');
+console.log('PASS in-flight provider response cannot write token or resurrect skipped outbox');
+
+await db.doc('accountDeletionRequests/' + recipient).delete();
+for (const actor of [base('probe').senderUid, recipient]) {
+  const ref = db.collection('notificationOutbox').doc('pre-send-' + actor);
+  const request = db.doc('accountDeletionRequests/' + actor);
+  await prepareManual(ref, base(ref.id));
+  let sends = 0;
+  const provider = {
+    name: 'fake',
+    sendPushBatch: async () => {
+      sends++;
+      return [];
+    },
+  };
+  await processOutboxById(db, ref.id, provider, async () => {
+    await request.set({ uid: actor, status: 'processing' });
+  });
+  assert.equal(sends, 0);
+  assert.equal((await ref.get()).get('status'), 'skipped');
+  await request.delete();
+  console.log('PASS pre-send retirement ' + actor);
+}
+for (const replacementStatus of [null, 'processing', 'sent']) {
+  const ref = db.collection('notificationOutbox').doc('provider-race-' + replacementStatus);
+  const request = db.doc('accountDeletionRequests/' + base('probe').senderUid);
+  await prepareManual(ref, base(ref.id));
+  let sends = 0;
+  const provider = {
+    name: 'fake',
+    sendPushBatch: async () => {
+      sends++;
+      await request.set({ status: 'processing' });
+      if (replacementStatus)
+        await ref.update({ deliveryAttemptId: 'replacement', status: replacementStatus });
+      throw new Error('lost provider response');
+    },
+  };
+  await processOutboxById(db, ref.id, provider);
+  const result = await ref.get();
+  assert.equal(result.get('status'), replacementStatus ?? 'delivery_unknown');
+  if (replacementStatus) assert.equal(result.get('deliveryAttemptId'), 'replacement');
+  await request.delete();
+  await processOutboxById(db, ref.id, provider);
+  assert.equal(sends, 1);
+  console.log('PASS uncertain acceptance and attempt fencing replacement=' + replacementStatus);
+}

@@ -13,14 +13,19 @@ import { notify } from '../utils/notify';
 
 export function AccountDeletionScreen() {
   const { currentUser } = useAuth();
-  const [request, setRequest] = useState<DeletionRequest | null>(null);
+  const [request, setRequest] = useState<DeletionRequest | null>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!currentUser) return;
-    return listenDeletionRequest(setRequest);
-  }, [currentUser]);
+    return listenDeletionRequest(currentUser.uid, setRequest, () => {
+      setRequest(undefined);
+      setFailed(true);
+    });
+  }, [currentUser, attempt]);
   const submit = async () => {
     if (!currentUser || confirmation !== 'DELETE')
       return notify('Confirmation required', 'Type DELETE to continue.');
@@ -60,7 +65,20 @@ export function AccountDeletionScreen() {
   return (
     <ScrollView contentContainerStyle={{ padding: 24, gap: 16 }}>
       <Text>Delete account</Text>
-      {request && request.status !== 'cancelled' ? (
+      {failed ? (
+        <>
+          <Text>Could not load your deletion request.</Text>
+          <AppButton
+            title="Retry"
+            onPress={() => {
+              setFailed(false);
+              setAttempt(attempt + 1);
+            }}
+          />
+        </>
+      ) : request === undefined ? (
+        <Text>Waiting for the server to confirm your request status…</Text>
+      ) : request && request.status !== 'cancelled' ? (
         <>
           <Text>Status: {request.status}</Text>
           {request.status === 'scheduled' ? (
@@ -71,12 +89,15 @@ export function AccountDeletionScreen() {
               disabled={busy}
             />
           ) : (
-            <Text>Cancellation is unavailable after processing begins.</Text>
+            <Text>No actions are available for this request.</Text>
           )}
         </>
       ) : (
         <>
-          <Text>Type DELETE and re-enter your password.</Text>
+          <Text>
+            {request ? 'Deletion request cancelled. ' : 'No deletion request. '}Type DELETE and
+            re-enter your password.
+          </Text>
           <TextInput placeholder="DELETE" value={confirmation} onChangeText={setConfirmation} />
           <TextInput
             placeholder="Password"

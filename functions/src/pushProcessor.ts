@@ -1,9 +1,18 @@
-import { createHash } from 'node:crypto';
-import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore';
+import { accountsAvailable } from './accountAccess';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  FieldValue,
+  Timestamp,
+  type Firestore,
+  type DocumentReference,
+  type UpdateData,
+  type DocumentData,
+} from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import {
+  interruptedDelivery,
   OUTBOX_STATUS_PERMANENTLY_FAILED,
   OUTBOX_STATUS_PROCESSING,
   OUTBOX_STATUS_RETRYABLE_FAILED,
@@ -24,6 +33,7 @@ import {
 } from './push/provider';
 
 type Outbox = {
+  deliveryAttemptId?: string;
   type?: string;
   matchId?: string;
   messageId?: string;
@@ -48,11 +58,7 @@ function nowTimestamp(): Timestamp {
 
 export function canClaimOutbox(outbox: Outbox, now = nowTimestamp()): boolean {
   const due = !outbox.nextAttemptAt || outbox.nextAttemptAt.toMillis() <= now.toMillis();
-  const leaseExpired = !outbox.leaseExpiresAt || outbox.leaseExpiresAt.toMillis() <= now.toMillis();
-  return (
-    ((outbox.status === 'pending' || outbox.status === OUTBOX_STATUS_RETRYABLE_FAILED) && due) ||
-    (outbox.status === OUTBOX_STATUS_PROCESSING && leaseExpired)
-  );
+  return (outbox.status === 'pending' || outbox.status === OUTBOX_STATUS_RETRYABLE_FAILED) && due;
 }
 
 async function claim(db: Firestore, outboxId: string): Promise<Outbox | null> {
@@ -62,20 +68,31 @@ async function claim(db: Firestore, outboxId: string): Promise<Outbox | null> {
     if (!snapshot.exists) return null;
     const outbox = snapshot.data() as Outbox;
     if (!canClaimOutbox(outbox)) return null;
+    if (
+      safeOutbox(outbox) &&
+      !(await accountsAvailable(db, tx, outbox.senderUid, outbox.recipientUid))
+    ) {
+      tx.update(ref, { status: OUTBOX_STATUS_SKIPPED, terminalReason: 'account_unavailable' });
+      return null;
+    }
+    const deliveryAttemptId = randomUUID();
     tx.update(ref, {
+      deliveryAttemptId,
+      deliveryPhase: 'claimed',
       status: OUTBOX_STATUS_PROCESSING,
       leaseExpiresAt: Timestamp.fromMillis(Date.now() + PROCESSING_LEASE_MS),
       processingStartedAt: FieldValue.serverTimestamp(),
     });
-    return outbox;
+    return { ...outbox, status: OUTBOX_STATUS_PROCESSING, deliveryAttemptId };
   });
 }
 
 function safeOutbox(
   outbox: Outbox,
-): outbox is Required<
-  Pick<Outbox, 'type' | 'matchId' | 'messageId' | 'senderUid' | 'recipientUid' | 'idempotencyKey'>
-> {
+): outbox is Outbox &
+  Required<
+    Pick<Outbox, 'type' | 'matchId' | 'messageId' | 'senderUid' | 'recipientUid' | 'idempotencyKey'>
+  > {
   return [
     outbox.type,
     outbox.matchId,
@@ -86,36 +103,60 @@ function safeOutbox(
   ].every((v) => typeof v === 'string' && v.length > 0);
 }
 
-async function terminal(
-  db: Firestore,
-  id: string,
-  status: typeof OUTBOX_STATUS_SKIPPED | typeof OUTBOX_STATUS_PERMANENTLY_FAILED,
-  reason: string,
-): Promise<void> {
-  await db
-    .collection('notificationOutbox')
-    .doc(id)
-    .update({
-      status,
-      terminalReason: reason,
-      failedAt: status === OUTBOX_STATUS_PERMANENTLY_FAILED ? FieldValue.serverTimestamp() : null,
-      leaseExpiresAt: null,
-    });
+async function updateForAttempt(
+  ref: DocumentReference,
+  attempt: Outbox,
+  target: DocumentReference,
+  data: UpdateData<DocumentData>,
+) {
+  const db = ref.firestore;
+  return db.runTransaction(async (tx) => {
+    const current = await tx.get(ref);
+    if (
+      !current.exists ||
+      current.get('deliveryAttemptId') !== attempt.deliveryAttemptId ||
+      current.get('status') !== attempt.status ||
+      (attempt.status === OUTBOX_STATUS_SENT && current.get('receiptStatus') !== 'pending')
+    )
+      return;
+    if (
+      safeOutbox(attempt) &&
+      !(await accountsAvailable(db, tx, attempt.senderUid, attempt.recipientUid))
+    ) {
+      if (attempt.status === OUTBOX_STATUS_PROCESSING) {
+        tx.update(ref, interruptedDelivery(attempt.status, current.get('deliveryPhase')));
+      }
+      return;
+    }
+    tx.update(target, data);
+  });
 }
 
 export async function processOutboxById(
   db: Firestore,
   outboxId: string,
   provider: PushProvider | null = getPushProvider(),
+  afterClaim?: () => Promise<void>,
 ): Promise<void> {
   const started = Date.now();
   const outbox = await claim(db, outboxId);
   if (!outbox) return;
+  const ref = db.collection('notificationOutbox').doc(outboxId);
+  await afterClaim?.();
+  const update = (data: UpdateData<DocumentData>) => updateForAttempt(ref, outbox, ref, data);
+  const terminal = (
+    status: typeof OUTBOX_STATUS_SKIPPED | typeof OUTBOX_STATUS_PERMANENTLY_FAILED,
+    reason: string,
+  ) =>
+    update({
+      status,
+      terminalReason: reason,
+      failedAt: status === OUTBOX_STATUS_PERMANENTLY_FAILED ? FieldValue.serverTimestamp() : null,
+      leaseExpiresAt: null,
+    });
   const attempt = (outbox.retryCount ?? 0) + 1;
-  if (!safeOutbox(outbox))
-    return terminal(db, outboxId, OUTBOX_STATUS_PERMANENTLY_FAILED, 'invalid_outbox');
-  if (!provider)
-    return terminal(db, outboxId, OUTBOX_STATUS_PERMANENTLY_FAILED, 'provider_not_configured');
+  if (!safeOutbox(outbox)) return terminal(OUTBOX_STATUS_PERMANENTLY_FAILED, 'invalid_outbox');
+  if (!provider) return terminal(OUTBOX_STATUS_PERMANENTLY_FAILED, 'provider_not_configured');
   const tokenSnapshots = await db
     .collection(`users/${outbox.recipientUid}/pushTokens`)
     .where('enabled', '==', true)
@@ -124,8 +165,7 @@ export async function processOutboxById(
     const token = (doc.data() as PushToken).token;
     return typeof token === 'string' && isExpoPushToken(token) ? [{ token, tokenId: doc.id }] : [];
   });
-  if (targets.length === 0)
-    return terminal(db, outboxId, OUTBOX_STATUS_SKIPPED, 'no_enabled_tokens');
+  if (targets.length === 0) return terminal(OUTBOX_STATUS_SKIPPED, 'no_enabled_tokens');
   const payload = makeMessagePayload({
     matchId: outbox.matchId,
     senderId: outbox.senderUid,
@@ -134,23 +174,42 @@ export async function processOutboxById(
     idempotencyKey: outbox.idempotencyKey,
   });
   try {
+    const available = await db.runTransaction(async (tx) => {
+      const current = await tx.get(ref);
+      if (
+        current.get('status') !== OUTBOX_STATUS_PROCESSING ||
+        current.get('deliveryAttemptId') !== outbox.deliveryAttemptId
+      )
+        return false;
+      if (!(await accountsAvailable(db, tx, outbox.senderUid, outbox.recipientUid))) {
+        tx.update(ref, interruptedDelivery(OUTBOX_STATUS_PROCESSING, 'claimed'));
+        return false;
+      }
+      tx.update(ref, { deliveryPhase: 'dispatching' });
+      return true;
+    });
+    if (!available) return;
     const results = await provider.sendPushBatch(targets, payload);
     const invalid = results.filter((result) => result.invalidToken);
     await Promise.all(
       invalid.map((result) =>
-        db.doc(`users/${outbox.recipientUid}/pushTokens/${result.target.tokenId}`).update({
-          enabled: false,
-          invalidatedAt: FieldValue.serverTimestamp(),
-          invalidReason: result.code ?? 'invalid_token',
-        }),
+        updateForAttempt(
+          ref,
+          outbox,
+          db.doc(`users/${outbox.recipientUid}/pushTokens/${result.target.tokenId}`),
+          {
+            enabled: false,
+            invalidatedAt: FieldValue.serverTimestamp(),
+            invalidReason: result.code ?? 'invalid_token',
+          },
+        ),
       ),
     );
     const tickets = results.flatMap((result) => (result.ticketId ? [result.ticketId] : []));
     const retryable = results.some((result) => result.retryable);
     const allPermanent = results.every((result) => result.permanent);
-    const ref = db.collection('notificationOutbox').doc(outboxId);
     if (tickets.length > 0) {
-      await ref.update({
+      await update({
         status: OUTBOX_STATUS_SENT,
         deliveryProvider: provider.name,
         ticketIds: tickets,
@@ -169,7 +228,7 @@ export async function processOutboxById(
         leaseExpiresAt: null,
       });
     } else if (retryable && attempt < MAX_PUSH_RETRIES) {
-      await ref.update({
+      await update({
         status: OUTBOX_STATUS_RETRYABLE_FAILED,
         retryCount: attempt,
         nextAttemptAt: Timestamp.fromMillis(Date.now() + retryDelayMs(attempt)),
@@ -178,8 +237,6 @@ export async function processOutboxById(
       });
     } else {
       await terminal(
-        db,
-        outboxId,
         OUTBOX_STATUS_PERMANENTLY_FAILED,
         allPermanent ? 'provider_permanent_failure' : 'retry_limit_exceeded',
       );
@@ -203,27 +260,17 @@ export async function processOutboxById(
           : OUTBOX_STATUS_PERMANENTLY_FAILED,
     });
   } catch {
-    const ref = db.collection('notificationOutbox').doc(outboxId);
-    if (attempt >= MAX_PUSH_RETRIES)
-      await terminal(
-        db,
-        outboxId,
-        OUTBOX_STATUS_PERMANENTLY_FAILED,
-        'provider_transport_retry_limit',
-      );
-    else
-      await ref.update({
-        status: OUTBOX_STATUS_RETRYABLE_FAILED,
-        retryCount: attempt,
-        nextAttemptAt: Timestamp.fromMillis(Date.now() + retryDelayMs(attempt)),
-        leaseExpiresAt: null,
-      });
+    await update({
+      status: 'delivery_unknown',
+      terminalReason: 'provider_acceptance_unknown',
+      leaseExpiresAt: null,
+    });
     logger.warn('push_outbox_transport_failure', {
       outboxId,
       notificationType: outbox.type,
       attempt,
       provider: provider.name,
-      retryable: attempt < MAX_PUSH_RETRIES,
+      retryable: false,
       durationMs: Date.now() - started,
     });
   }
@@ -242,10 +289,25 @@ export async function processReceipts(
     .get();
   for (const document of snapshot.docs) {
     const outbox = document.data() as Outbox;
+    const checkable = await db.runTransaction(async (tx) => {
+      const current = await tx.get(document.ref);
+      if (!current.updateTime?.isEqual(document.updateTime)) return false;
+      if (
+        safeOutbox(outbox) &&
+        (await accountsAvailable(db, tx, outbox.senderUid, outbox.recipientUid))
+      )
+        return true;
+      tx.update(document.ref, { receiptStatus: 'skipped' });
+      return false;
+    });
+    if (!checkable) continue;
     const ticketIds = outbox.ticketIds ?? [];
     const checks = (outbox.receiptCheckCount ?? 0) + 1;
     if (checks > MAX_RECEIPT_CHECKS) {
-      await document.ref.update({ receiptStatus: 'exhausted', receiptCheckCount: checks });
+      await updateForAttempt(document.ref, outbox, document.ref, {
+        receiptStatus: 'exhausted',
+        receiptCheckCount: checks,
+      });
       continue;
     }
     try {
@@ -258,36 +320,41 @@ export async function processReceipts(
             const tokenId = ticketTokenIds[receipt.ticketId];
             return tokenId
               ? [
-                  db.doc(`users/${outbox.recipientUid}/pushTokens/${tokenId}`).update({
-                    enabled: false,
-                    invalidatedAt: FieldValue.serverTimestamp(),
-                    invalidReason: 'DeviceNotRegistered',
-                  }),
+                  updateForAttempt(
+                    document.ref,
+                    outbox,
+                    db.doc(`users/${outbox.recipientUid}/pushTokens/${tokenId}`),
+                    {
+                      enabled: false,
+                      invalidatedAt: FieldValue.serverTimestamp(),
+                      invalidReason: 'DeviceNotRegistered',
+                    },
+                  ),
                 ]
               : [];
           }),
         );
       }
       if (receipts.some((r) => r.retryable))
-        await document.ref.update({
+        await updateForAttempt(document.ref, outbox, document.ref, {
           receiptStatus: 'retryable_failed',
           receiptCheckCount: checks,
           nextReceiptAttemptAt: Timestamp.fromMillis(Date.now() + retryDelayMs(checks)),
         });
       else if (receipts.some((r) => r.permanent))
-        await document.ref.update({
+        await updateForAttempt(document.ref, outbox, document.ref, {
           receiptStatus: 'permanently_failed',
           receiptCheckCount: checks,
           failedAt: FieldValue.serverTimestamp(),
         });
       else
-        await document.ref.update({
+        await updateForAttempt(document.ref, outbox, document.ref, {
           receiptStatus: 'confirmed',
           receiptCheckCount: checks,
           receiptCheckedAt: FieldValue.serverTimestamp(),
         });
     } catch {
-      await document.ref.update({
+      await updateForAttempt(document.ref, outbox, document.ref, {
         receiptCheckCount: checks,
         receiptStatus: checks >= MAX_RECEIPT_CHECKS ? 'exhausted' : 'pending',
       });

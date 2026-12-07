@@ -1,9 +1,12 @@
 import { NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import {
+  createNativeStackNavigator,
+  type NativeStackScreenProps,
+} from '@react-navigation/native-stack';
 import { StatusBar } from 'expo-status-bar';
 import React from 'react';
-import { Text } from 'react-native';
+import { Button, Text } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { LoadingScreen } from './src/components/LoadingScreen';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
@@ -31,6 +34,14 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 const Tabs = createBottomTabNavigator<MainTabsParamList>();
 
 function MainTabs() {
+  return (
+    <UnreadProvider>
+      <MainTabsContent />
+    </UnreadProvider>
+  );
+}
+
+function MainTabsContent() {
   const { totalUnreadCount } = useUnreadCounts();
 
   return (
@@ -66,6 +77,27 @@ function EditProfileScreen() {
   return <OnboardingScreen existingProfile={profile} />;
 }
 
+function ProfileEntry({ navigation }: NativeStackScreenProps<RootStackParamList, 'ProfileEntry'>) {
+  const { profile, profileLoading, status, retry } = useCurrentProfile();
+  return (
+    <>
+      <Button title="Delete account" onPress={() => navigation.navigate('AccountDeletion')} />
+      {status === 'error' || status === 'restricted' ? (
+        <Button
+          title={
+            status === 'error' ? 'Profile unavailable. Retry' : 'Account restricted. Check again'
+          }
+          onPress={retry}
+        />
+      ) : profileLoading ? (
+        <LoadingScreen message="Loading your profile..." />
+      ) : (
+        <OnboardingScreen existingProfile={profile} />
+      )}
+    </>
+  );
+}
+
 function AppFlow() {
   const { currentUser, loading } = useAuth();
   const { profile, profileLoading } = useCurrentProfile();
@@ -79,49 +111,41 @@ function AppFlow() {
   if (!currentUser) {
     return <AuthScreen />;
   }
-  if (profileLoading) {
-    return (
-      <>
-        <PushTokenRegistration />
-        <LoadingScreen message="Loading your profile..." />
-      </>
-    );
-  }
-  if (!isProfileComplete(profile)) {
-    // Saving the profile updates the listener, which moves the flow forward.
-    return (
-      <>
-        <PushTokenRegistration />
-        <OnboardingScreen existingProfile={profile} />
-      </>
-    );
-  }
-
   return (
-    <UnreadProvider>
+    <>
       <PushTokenRegistration />
       <NavigationContainer>
-        <Stack.Navigator>
-          <Stack.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
-          <Stack.Screen
-            name="UserDetail"
-            component={UserDetailScreen}
-            options={({ route }) => ({
-              title: route.params.profile.displayName,
-            })}
-          />
-          <Stack.Screen
-            name="Chat"
-            component={ChatScreen}
-            options={({ route }) => ({
-              title: route.params.partnerName ?? 'Chat',
-            })}
-          />
-          <Stack.Screen
-            name="EditProfile"
-            component={EditProfileScreen}
-            options={{ title: 'Edit Profile' }}
-          />
+        <Stack.Navigator key={currentUser.uid}>
+          {profileLoading || !isProfileComplete(profile) ? (
+            <Stack.Screen
+              name="ProfileEntry"
+              component={ProfileEntry}
+              options={{ headerShown: false }}
+            />
+          ) : (
+            <>
+              <Stack.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
+              <Stack.Screen
+                name="UserDetail"
+                component={UserDetailScreen}
+                options={({ route }) => ({
+                  title: route.params.profile.displayName,
+                })}
+              />
+              <Stack.Screen
+                name="Chat"
+                component={ChatScreen}
+                options={({ route }) => ({
+                  title: route.params.partnerName ?? 'Chat',
+                })}
+              />
+              <Stack.Screen
+                name="EditProfile"
+                component={EditProfileScreen}
+                options={{ title: 'Edit Profile' }}
+              />
+            </>
+          )}
           <Stack.Screen
             name="AccountDeletion"
             component={AccountDeletionScreen}
@@ -129,7 +153,7 @@ function AppFlow() {
           />
         </Stack.Navigator>
       </NavigationContainer>
-    </UnreadProvider>
+    </>
   );
 }
 

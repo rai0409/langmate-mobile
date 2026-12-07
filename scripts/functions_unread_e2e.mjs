@@ -126,6 +126,17 @@ try {
     );
   }
 
+  const { incrementUnreadForMessage } = await import('../functions/lib/unread.js');
+  const message = await db.doc(`matches/${matchId}/messages/${messageId}`).get();
+  const delivery = { params: { matchId, messageId }, data: message };
+  await Promise.all([
+    incrementUnreadForMessage.run(delivery),
+    incrementUnreadForMessage.run(delivery),
+  ]);
+  const replayed = await readVerificationState();
+  if (replayed.unreadCount !== state.unreadCount || replayed.totalOutboxForMatch !== 1)
+    throw new Error('duplicate message delivery changed unread state or outbox count');
+  console.log('PASS duplicate active-user deliveries are idempotent');
   console.log('PASS functions unread E2E: unread increment verified');
   console.log('PASS functions unread E2E: notificationOutbox verified');
 } catch (error) {

@@ -1,6 +1,7 @@
 import type { MatchScoreResult, Profile } from './domain';
 
 export type RootStackParamList = {
+  ProfileEntry: undefined;
   MainTabs: undefined;
   UserDetail: {
     profile: Profile;

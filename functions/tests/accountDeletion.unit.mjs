@@ -1,20 +1,39 @@
 import assert from 'node:assert/strict';
 import {
   backoffMs,
-  canClaimDeletion,
+  canClaimDeletion as canClaimSnapshot,
   deleteProfilePhotos,
   MAX_ATTEMPTS,
 } from '../lib/accountDeletionProcessor.js';
+import { Timestamp } from 'firebase-admin/firestore';
+const stamp = (value) => Timestamp.fromMillis(value);
+function canClaimDeletion(input, now) {
+  const data = { uid: 'test', requestId: 'test', requestedBy: 'test', ...input };
+  return canClaimSnapshot(
+    {
+      exists: true,
+      id: 'test',
+      createTime: new Timestamp(1, 2),
+      data: () => data,
+      get: (k) => data[k],
+    },
+    now,
+  );
+}
 assert.equal(backoffMs(1), 30000);
 assert.equal(backoffMs(99), 3600000);
 assert.equal(MAX_ATTEMPTS, 5);
 assert.equal(canClaimDeletion({ status: 'completed' }), false);
 assert.equal(canClaimDeletion({ status: 'cancelled' }), false);
-assert.equal(canClaimDeletion({ status: 'scheduled', nextAttemptAt: { toMillis: () => 0 } }), true);
+assert.equal(
+  canClaimDeletion({ status: 'scheduled', nextAttemptAt: { toMillis: () => 0 } }),
+  false,
+);
 
 const time = 1000;
-const stamp = (value) => ({ toMillis: () => value });
+
 const owned = {
+  scheduledFor: stamp(0),
   status: 'processing',
   externalOperation: null,
   requestGeneration: '1:2',
