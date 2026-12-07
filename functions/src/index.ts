@@ -14,3 +14,5 @@ export {
 } from './accountDeletionProcessor';
 export * from './moderation';
 export { requestAccountDeletion, cancelAccountDeletion } from './accountDeletionLifecycle';
+
+export { observeDeletionOutcome } from './accountDeletionFinalization';

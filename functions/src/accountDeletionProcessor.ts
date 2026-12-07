@@ -147,11 +147,17 @@ export async function deleteProfilePhotos(
   renewReservation: () => Promise<void>,
   bucket = getStorage().bucket(),
 ) {
-  const [files] = await bucket.getFiles({ prefix: 'profilePhotos/' + uid + '/' });
+  if (!uid || uid.includes('/') || uid === '.' || uid === '..')
+    throw new Error('Invalid photo owner');
+  const prefix = 'profilePhotos/' + uid + '/';
+  const [files] = await bucket.getFiles({ prefix });
   // Await each RPC. A failed call must never leave sibling deletes running in the background.
   for (const file of files) {
+    if (!file.name.startsWith(prefix) || file.name.length === prefix.length)
+      throw new Error('Unexpected photo path');
     const generation = file.metadata.generation;
-    if (!generation) throw new Error('Missing storage object generation');
+    if (typeof generation !== 'string' || !/^[1-9][0-9]*$/.test(generation))
+      throw new Error('Missing storage object generation');
     await renewReservation();
     await file.delete({ ignoreNotFound: true, ifGenerationMatch: generation });
   }
@@ -231,6 +237,12 @@ export async function processDeletion(
           tx.update(doc.ref, interruptedDelivery(status, doc.get('deliveryPhase')));
       });
     }
+    // Owner-scoped installation records can be removed after disabling delivery.
+    await eachPage(db.collection('users/' + uid + '/pushTokens'), (tx, doc) => tx.delete(doc.ref));
+    // A member state is private to its path UID; the match and peer state are shared history.
+    await eachPage(db.collection('matches').where('memberUids', 'array-contains', uid), (tx, doc) =>
+      tx.delete(doc.ref.collection('memberStates').doc(uid)),
+    );
     await adapter?.observe?.('storage');
     await reserveExternal('storage');
     const images = adapter?.deletePrefix

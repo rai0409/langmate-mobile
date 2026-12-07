@@ -80,7 +80,11 @@ export function AccountDeletionScreen() {
         <Text>Waiting for the server to confirm your request status…</Text>
       ) : request && request.status !== 'cancelled' ? (
         <>
-          <Text>Status: {request.status}</Text>
+          <Text>
+            {request.status === 'completed'
+              ? 'Account access is closed. The deletion worker has finished. Final erasure has not been confirmed.'
+              : 'Status: ' + request.status}
+          </Text>
           {request.status === 'scheduled' ? (
             <AppButton
               title="Cancel deletion request"
