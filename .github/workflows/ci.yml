@@ -121,7 +121,7 @@ jobs:
       - name: Push provider unit tests
         run: npm --prefix functions run test:push:unit
 
-      - name: Account deletion unit tests
+      - name: Account deletion and finalization unit tests
         run: npm run test:account-deletion:unit
 
   functions-e2e:
@@ -163,7 +163,7 @@ jobs:
       - name: Server match creation Functions E2E
         run: npm run test:functions:match
 
-      - name: Account deletion Functions E2E
+      - name: Account deletion and finalization Functions E2E
         run: npm run test:functions:account-deletion
 
       - name: Push Functions E2E (fake provider)

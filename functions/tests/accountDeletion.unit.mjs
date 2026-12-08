@@ -70,7 +70,7 @@ for (const doc of [
 assert.equal(canClaimDeletion({ status: 'scheduled', scheduledFor: stamp(time) }, time), true);
 // Model a replacement at the same Storage path after listing. Check the exact
 // precondition sent to Storage independently of the emulator's implementation.
-let currentPhoto = '41';
+let currentPhoto = '9007199254740993';
 let deletes = 0;
 const bucket = {
   async getFiles({ prefix }) {
@@ -78,6 +78,7 @@ const bucket = {
     return [
       [
         {
+          name: 'profilePhotos/test-user/avatar.jpg',
           metadata: { generation: currentPhoto },
           async delete(options) {
             deletes++;
@@ -124,3 +125,46 @@ for (const value of [undefined, null, '10000', NaN, Infinity, 0, -1, 10000.1, 10
 assert.throws(() =>
   requireRecentAuth({ auth_time: authSecond, iat: authSecond + 300 }, authSecond * 1000 + 300001),
 );
+
+const { inspectPages, inspectAuth, finalizationReasons, completionNotificationEligible } =
+  await import('../lib/accountDeletionFinalization.js');
+for (const code of ['auth/insufficient-permission', 'app/network-error', 'auth/user-not-found']) {
+  const observation = await inspectAuth(async () => {
+    throw { code };
+  });
+  assert.equal(observation, code === 'auth/user-not-found' ? 'absent' : 'read_failed');
+}
+assert.equal(await inspectAuth(async () => ({})), 'identity_unknown');
+for (const outcome of [
+  'absent',
+  'present',
+  'read_failed',
+  'partial_read_failed',
+  'limit_reached',
+]) {
+  let calls = 0;
+  const actual = await inspectPages(
+    async (cursor) => {
+      calls++;
+      if (outcome === 'read_failed' || (cursor && outcome === 'partial_read_failed')) throw Error();
+      if (outcome === 'limit_reached' || !cursor) return { items: [], next: 'cursor' };
+      return { items: outcome === 'present' ? ['late generation'] : [] };
+    },
+    () => 'present',
+  );
+  assert.equal(actual, outcome);
+  assert.ok(calls <= 50);
+  const reasons = finalizationReasons({ storage: actual });
+  assert.ok(reasons.includes('policy_unapproved'));
+  assert.ok(reasons.includes('operational_evidence_missing'));
+  assert.equal(reasons.includes('storage_' + outcome), outcome !== 'absent');
+}
+for (const state of [
+  'unverified',
+  'pending_verification',
+  'verification_blocked',
+  'verified',
+  true,
+])
+  assert.equal(completionNotificationEligible(state), false);
+console.log('PASS finalization pagination, identity, missing evidence and notification refusal');

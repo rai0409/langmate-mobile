@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { initializeTestEnvironment, assertFails } from '@firebase/rules-unit-testing';
-import { doc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { createRequire } from 'node:module';
 import {
   processDeletion,
@@ -66,6 +66,16 @@ await db.doc('notificationOutbox/other').set({ recipientUid: other, status: 'sen
 await db.doc(`blocks/${uid}_${other}`).set({ blockerUid: uid, blockedUid: other });
 await db.doc(`blocks/${other}_${uid}`).set({ blockerUid: other, blockedUid: uid });
 await db.doc(`blocks/${other}_third`).set({ blockerUid: other, blockedUid: 'third' });
+const sharedMatch = db.doc('matches/finalization-shared');
+const ownState = sharedMatch.collection('memberStates').doc(uid);
+const otherState = sharedMatch.collection('memberStates').doc(other);
+const message = sharedMatch.collection('messages').doc('retained');
+const safetyReport = db.doc('reports/finalization-shared');
+await sharedMatch.set({ memberUids: [uid, other] });
+await ownState.set({ muted: true });
+await otherState.set({ muted: false });
+await message.set({ fromUid: uid, text: 'retained fixture' });
+await safetyReport.set({ reportedUid: uid, reporterUid: other });
 const steps = [];
 const prefixes = [];
 let statusAtAuth;
@@ -82,7 +92,7 @@ await processDeletion(uid, db, {
 });
 let result = (await req.get()).data();
 assert.equal(result.status, 'completed');
-assert.equal((await db.doc(`users/${uid}/pushTokens/device`).get()).data().enabled, false);
+assert.equal((await db.doc(`users/${uid}/pushTokens/device`).get()).exists, false);
 assert.equal((await db.doc(`users/${other}/pushTokens/device`).get()).data().enabled, true);
 assert.equal((await db.doc('notificationOutbox/pending').get()).data().status, 'skipped');
 assert.equal((await uncertainPush.get()).get('status'), 'delivery_unknown');
@@ -94,6 +104,9 @@ assert.equal((await db.doc(`profiles/${other}`).get()).exists, true);
 assert.equal((await db.doc(`blocks/${uid}_${other}`).get()).exists, true);
 assert.equal((await db.doc(`blocks/${other}_${uid}`).get()).exists, true);
 assert.equal((await db.doc(`blocks/${other}_third`).get()).exists, true);
+assert.equal((await ownState.get()).exists, false);
+for (const ref of [sharedMatch, otherState, message, safetyReport])
+  assert.equal((await ref.get()).exists, true);
 assert.deepEqual(prefixes, [`profilePhotos/${uid}/`]);
 assert.equal(statusAtAuth, 'processing');
 assert.ok(steps.indexOf('auth') > steps.indexOf('storage'));
@@ -181,6 +194,9 @@ assert.equal((await retry.get()).get('externalOperation'), 'auth');
 const rules = await initializeTestEnvironment({ projectId });
 try {
   const client = rules.authenticatedContext(retry.id).firestore();
+  const privateRecord = doc(client, 'accountDeletionFinalizations/' + retry.id);
+  await assertFails(getDoc(privateRecord));
+  await assertFails(setDoc(privateRecord, { status: 'verified' }));
   await db.doc('matches/block-hold').set({ memberUids: [other, retry.id] });
   await assertFails(
     setDoc(doc(client, 'matches/block-hold/messages/probe'), {
@@ -897,3 +913,71 @@ await deleteApp(app);
 console.log(
   'PASS callable authorization, concurrent submit, cancellation, resubmission and stale generations',
 );
+
+// Exercise the actual server trigger for a completed legacy request.
+const { reconcileDeletion } = await import('../functions/lib/accountDeletionFinalization.js');
+const verification = db.doc('accountDeletionFinalizations/' + uid);
+let verifiedSnapshot;
+for (let attempt = 0; attempt < 40; attempt++) {
+  verifiedSnapshot = await verification.get();
+  if (verifiedSnapshot.get('status') === 'verification_blocked') break;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+}
+assert.equal(verifiedSnapshot.get('status'), 'verification_blocked');
+for (const key of ['auth', 'tokens', 'profile', 'storage'])
+  assert.equal(verifiedSnapshot.get('results.' + key), 'absent', key);
+assert.equal(verifiedSnapshot.get('results.senderUid'), 'external_unknown');
+const observedRequest = await req.get();
+assert.equal(await reconcileDeletion(observedRequest), 'duplicate');
+await getStorage()
+  .bucket()
+  .file('profilePhotos/' + uid + '/avatar.jpg')
+  .save('late fixture');
+const previousRun = verifiedSnapshot.get('runId');
+assert.equal(await reconcileDeletion(observedRequest, previousRun), 'verification_blocked');
+assert.equal((await verification.get()).get('results.storage'), 'present');
+assert.equal(await reconcileDeletion(observedRequest, previousRun), 'state_changed');
+await req.update({ updatedAt: new Date() });
+assert.equal(await reconcileDeletion(observedRequest), 'state_changed');
+const newer = await req.get();
+assert.equal(await reconcileDeletion(newer), 'verification_blocked');
+assert.equal((await verification.get()).get('results.storage'), 'present');
+const oldRun = (await verification.get()).get('runId');
+await req.update({
+  lifecycleVersion: 2,
+  requestGeneration: 'v2:00000000-0000-4000-8000-000000000001',
+});
+assert.equal(await reconcileDeletion(newer), 'generation_mismatch');
+assert.equal((await verification.get()).get('runId'), oldRun);
+console.log('PASS finalization trigger, observations, duplicate, late image and stale source');
+
+// A paused reader cannot commit if another run owns the observation.
+const { finishObservation } = await import('../functions/lib/accountDeletionFinalization.js');
+const currentRequest = await req.get();
+await verification.update({
+  runId: 'replacement-run',
+  status: 'pending_verification',
+  generation: currentRequest.get('requestGeneration'),
+  sourceVersion: currentRequest.updateTime,
+});
+assert.equal(
+  await finishObservation(currentRequest, currentRequest.get('requestGeneration'), oldRun, {}),
+  'state_changed',
+);
+assert.equal((await verification.get()).get('runId'), 'replacement-run');
+
+for (const operation of ['auth', 'storage']) {
+  const sample = db.doc('accountDeletionRequests/reserved-' + operation);
+  const data = base({
+    uid: sample.id,
+    status: 'retryable_failed',
+    externalOperation: operation,
+    lifecycleVersion: 2,
+    requestGeneration: 'v2:00000000-0000-4000-8000-000000000002',
+  });
+  await sample.set(data);
+  assert.equal(await reconcileDeletion(await sample.get()), 'verification_blocked');
+  const outcome = await db.doc('accountDeletionFinalizations/' + sample.id).get();
+  assert.equal(outcome.get('results.' + operation + 'Reservation'), 'external_unknown');
+  assert.equal((await sample.get()).get('externalOperation'), operation);
+}

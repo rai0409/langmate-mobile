@@ -86,3 +86,9 @@ idempotent Firestore cleanup under a new fenced attempt.
 通常操作は要求なし、または受付情報だけを持つ正規の scheduled / cancelled で許可する。claim は推薦表示を同じ transaction で閉じる。旧処理中の公開プロフィールは切替前に個別照合する。本人の要求 get は処理中も許可する。他の利用者のブロック・通報、共有履歴、自分の未読状態は既存権限を維持する。本人の要求・完了記録を削除する TTL、管理処理、UID 再利用を禁止する。不存在から過去の要求の消失を識別できない。
 
 旧 Functions を排出する対象にマッチ・未読・outbox・Push と receipt を含める。既存の URL、稼働中の旧アップロード、外部送信済みの Push は Firestore commit で失効しない。Storage Rules が既定 Firestore を参照する IAM 権限と実転送の終了を隔離環境で確認する。残存セッション・配送履歴・保留要求の照合が完了するまで dispatch 再開禁止。完了記録は worker が観測した世代の処理を示し、後着画像を含む完全消去の証拠として使用しない。PR-02C は最終照合、共有データ・安全記録の保持期限と通知条件を扱う。
+
+## PR-02C の最終照合
+
+退会要求の completed はワーカーの処理完了を示す。Auth、本人のプロフィール・端末文書・所属 match の本人 memberState、Storage の UID prefix、送受信 outbox、契約権利、外部予約を別の内部処理で確認する。accountDeletionFinalizations/{uid} はサーバー管理で、同一世代・要求版・照合実行 ID に対応する観測だけを採用する。記録なしは未確認、実行中断は pending_verification、観測完了は verification_blocked。内部再照合では置換対象の runId を指定する。定期再実行や公開 API はない。
+
+クラウド側のアップロードと配送の排出、孤児データの範囲、正式保持方針と運用証跡は未確認。verified への遷移と消去完了通知は利用できない。アクセス判定には元の要求を維持する。移行・復旧時に要求を削除しない。
