@@ -1,41 +1,24 @@
-# Firebase environments
+# Pairchi Firebase environments
 
-`local`, `staging`, and `production` are explicit application environments.
-Firebase projects are created and administered outside this repository.
-
-## Local setup
-
-Copy `.firebaserc.example` to an untracked `.firebaserc`, then replace only the
-two placeholders with the staging and production project IDs. Copy
-`.env.example` to an untracked `.env`, set `EXPO_PUBLIC_APP_ENV` to one allowed
-value, and fill the public Firebase web configuration for that environment.
-
-Firebase client configuration is public application configuration, but it must
-not be logged. Functions secrets (for example `EXPO_ACCESS_TOKEN`) are not
-client configuration and must never be placed in `.env`, committed, or printed.
-
-## Deploy guard
-
-Run only from clean, up-to-date `main` after selecting the matching Firebase
-CLI project alias:
+Run from the repository root with Node 22.13+ (22.x), Java 21 and synthetic accounts. Install dependencies with `npm ci` and `npm --prefix functions ci`. For a fresh checkout copy `.env.example` to `.env`. For an existing checkout reconcile local settings with the example. Select development, leave the emulator host override blank for platform defaults, and clear legacy Firebase overrides in both the file and shell.
 
 ```bash
-npm run firebase:preflight:staging
-CONFIRM_PRODUCTION_DEPLOY=CONFIRM_PRODUCTION_DEPLOY npm run firebase:preflight:production
+npm --prefix functions run build
+PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate npx --no-install firebase emulators:start --project demo-langmate --only auth,firestore,storage,functions
 ```
 
-The preflight performs no deploy and runs no tests. It requires `.firebaserc`,
-valid non-placeholder aliases, an active matching Firebase CLI project, clean
-Git state, and `HEAD == origin/main`. Production additionally requires the
-fixed confirmation token. This change does not create projects, configure
-secrets, deploy, or define rollback; rollback is a separate responsibility.
+After all four services are ready, use a second terminal for Metro. Auth uses 9099, Firestore 8080, Storage 9199 and Functions 5001.
 
-## Storage Rules
+| Target | Start | Firebase host |
+| --- | --- | --- |
+| Web browser | `npm run web` (Metro 8081) | `127.0.0.1` |
+| Android Emulator | `npm run android` | `10.0.2.2` (host loopback) |
+| iOS Simulator on macOS | `npm run ios` | `127.0.0.1` |
 
-`storage.rules` is the formal Firebase Storage Rules deploy target. It protects
-the authenticated profile-photo path `profilePhotos/{uid}/avatar.jpg`: any
-authenticated user may read, while only the path owner may create, update, or
-delete. Uploads must be non-empty JPEG files no larger than 5 MiB.
+Under WSL, a Windows browser or Android Emulator requires working Windows-to-WSL loopback forwarding for all four service ports and Metro 8081. Check reachability from the consuming host. Physical-device operation is unverified. Expo Go LAN discovery and tunnels do not forward the Firebase services. The legacy `web:8080` and `web:8080:host` names now start the same localhost Web server on 8081. Run tests that start their own emulator separately.
 
-Run `npm run test:storage-rules` before a production Storage Rules deploy. This
-repository change does not deploy Storage Rules or use a real Firebase project.
+Staging and production require separately reviewed project registrations. Their Firebase connections, cloud Functions invocations, deploys and remote updates are currently closed. Staging uses internal distribution and a separate native identity. Production keeps its planned identifier. No environment variable authorizes production deploys. Keep service credentials out of the client and out of Git. CLI users outside repository tooling remain subject to cloud IAM.
+
+Storage Rules consult the default Firestore database for account state. Keep the existing access checks and validate cross-service IAM in isolated staging before enabling any workload. The worker pause preserves leases, reservations and uncertain notification outcomes. Previously deployed workers require a separate operational drain.
+
+Staging provisioning needs independent review of distinct project IDs, bucket, synthetic-only data, short-lived federated identity, least-privilege IAM and isolated EAS identity. The staging wrapper also requires explicit prerequisite and deployment confirmations outside CI, a matching project and bucket, and disabled deletion dispatch and external Push. The approved registration is empty. Runtime enablement requires a separate reviewed change and evidence. Production requires separate ownership, security and release approval with cloud and device evidence. Production deployment and commercial release remain NO-GO.

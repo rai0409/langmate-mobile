@@ -8,6 +8,8 @@ import {
 const projectId = 'langmate-staging-from-preflight';
 const deployTarget = 'firestore:rules,firestore:indexes,storage,functions';
 const validEnv = {
+  PAIRCHI_ENV: 'staging',
+  GCLOUD_PROJECT: projectId,
   CONFIRM_STAGING_DEPLOY: STAGING_DEPLOY_CONFIRMATION_TOKEN,
   CONFIRM_STAGING_FIREBASE_PREREQUISITES: STAGING_PREREQUISITES_CONFIRMATION_TOKEN,
 };
@@ -119,3 +121,9 @@ const deployFailure = harness({
 assert.throws(() => runFirebaseStagingDeploy(deployFailure.dependencies), /deploy failed/);
 assert.deepEqual(deployFailure.logs, []);
 console.log('PASS deploy failure propagates without success log');
+
+for (const override of [{ PAIRCHI_ENV: 'production' }, { GCLOUD_PROJECT: 'other-project' }]) {
+  const test = harness({ env: { ...validEnv, ...override } });
+  assert.throws(() => runFirebaseStagingDeploy(test.dependencies));
+  assert.equal(test.calls.filter((call) => call[0] === 'run').length, 0);
+}

@@ -36,3 +36,14 @@ pnpm-debug.log*
 
 # Local/generated implementation artifacts
 artifacts/
+
+GoogleService-Info.plist
+google-services.json
+*.p8
+*.p12
+*.jks
+*.pem
+*.keystore
+.secret.local
+*.mobileprovision
+credentials.json

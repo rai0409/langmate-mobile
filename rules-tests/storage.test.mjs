@@ -12,9 +12,17 @@ const BOB = 'bob';
 const path = (uid = ALICE) => `profilePhotos/${uid}/avatar.jpg`;
 const bytes = (size = 1) => new Uint8Array(size);
 const jpeg = () => ({ contentType: 'image/jpeg', customMetadata: {} });
+if (
+  process.env.PAIRCHI_ENV !== 'development' ||
+  process.env.GCLOUD_PROJECT !== 'demo-pairchi-storage-rules' ||
+  process.env.FIRESTORE_EMULATOR_HOST !== '127.0.0.1:8080' ||
+  process.env.FIREBASE_STORAGE_EMULATOR_HOST !== '127.0.0.1:9199'
+)
+  throw new Error('Rules fixtures require the dedicated local test project.');
 const testEnv = await initializeTestEnvironment({
-  projectId: 'demo-langmate',
-  storage: { rules: readFileSync('storage.rules', 'utf8') },
+  projectId: 'demo-pairchi-storage-rules',
+  firestore: { host: '127.0.0.1', port: 8080 },
+  storage: { host: '127.0.0.1', port: 9199, rules: readFileSync('storage.rules', 'utf8') },
 });
 const storage = (uid) => testEnv.authenticatedContext(uid).storage();
 const anonymous = () => testEnv.unauthenticatedContext().storage();

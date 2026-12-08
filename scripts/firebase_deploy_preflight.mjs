@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-export const PRODUCTION_CONFIRMATION_TOKEN = 'CONFIRM_PRODUCTION_DEPLOY';
+import { approvedRegistration, validateStagingRegistration } from './staging_registration.mjs';
 const PLACEHOLDER = /^REPLACE_WITH_|PLACEHOLDER|YOUR_/i;
 
 function fail(message) {
@@ -19,9 +19,7 @@ export function runFirebaseDeployPreflight(target, dependencies = {}) {
   const run = dependencies.run ?? defaultRun;
   const env = dependencies.env ?? process.env;
   if (!['staging', 'production'].includes(target)) fail('target must be staging or production.');
-  if (target === 'production' && env.CONFIRM_PRODUCTION_DEPLOY !== PRODUCTION_CONFIRMATION_TOKEN) {
-    fail('production confirmation token is required.');
-  }
+  if (target === 'production') fail('production deployment is disabled.');
   if (!exists('.firebaserc')) fail('.firebaserc is required and must remain untracked.');
   let aliases;
   try {
@@ -32,6 +30,18 @@ export function runFirebaseDeployPreflight(target, dependencies = {}) {
   const projectId = aliases?.[target];
   if (!projectId) fail(`missing ${target} Firebase alias.`);
   if (PLACEHOLDER.test(projectId)) fail(`${target} Firebase alias is a placeholder.`);
+  const approved = dependencies.approvedProjects ?? approvedRegistration;
+  if (
+    !approved.staging ||
+    !approved.production ||
+    approved.staging === approved.production ||
+    aliases.production !== approved.production ||
+    projectId !== approved.staging ||
+    env.PAIRCHI_ENV !== 'staging' ||
+    env.GCLOUD_PROJECT !== projectId
+  )
+    fail('target is not an approved isolated staging project.');
+  validateStagingRegistration(approved, env, readFile);
   if (run('git', ['status', '--porcelain']).trim()) fail('working tree must be clean.');
   if (run('git', ['branch', '--show-current']).trim() !== 'main')
     fail('current branch must be main.');
@@ -46,7 +56,7 @@ export function runFirebaseDeployPreflight(target, dependencies = {}) {
   } catch {
     fail('could not determine the active Firebase project.');
   }
-  if (!activeProject.includes(projectId))
+  if (activeProject.trim() !== projectId)
     fail('active Firebase project does not match the target alias.');
   return { target, projectId };
 }

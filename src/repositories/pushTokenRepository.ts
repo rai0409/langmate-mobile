@@ -27,13 +27,13 @@ function expoProjectId(): string | undefined {
 /** Best-effort registration: never blocks authentication or app startup. */
 export async function registerExpoPushToken(uid: string): Promise<void> {
   if (Platform.OS === 'web' || !hasFirebaseConfig() || !Device.isDevice) return;
+  const projectId = expoProjectId();
+  if (!projectId || process.env.EXPO_PUBLIC_APP_ENV !== 'production') return;
   try {
     const existing = await Notifications.getPermissionsAsync();
     const permission =
       existing.status === 'granted' ? existing : await Notifications.requestPermissionsAsync();
     if (permission.status !== 'granted') return;
-    const projectId = expoProjectId();
-    if (!projectId) return;
     const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
     if (!token) return;
     const deviceId = await installationId();

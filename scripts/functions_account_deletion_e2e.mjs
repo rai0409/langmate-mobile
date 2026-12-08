@@ -1,3 +1,4 @@
+import { localRuntime } from '../functions/lib/config/isolation.js';
 import assert from 'node:assert/strict';
 import { initializeTestEnvironment, assertFails } from '@firebase/rules-unit-testing';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
@@ -27,6 +28,8 @@ for (const key of [
 const projectId = 'demo-langmate';
 assert.equal(process.env.GCLOUD_PROJECT ?? projectId, projectId);
 process.env.STORAGE_EMULATOR_HOST = 'http://' + process.env.FIREBASE_STORAGE_EMULATOR_HOST;
+if (!localRuntime()) throw new Error('Synthetic data requires the isolated emulator suite.');
+
 initializeApp({
   credential: applicationDefault(),
   projectId,

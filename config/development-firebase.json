@@ -1,0 +1,8 @@
+{
+  "apiKey": "demo-api-key",
+  "projectId": "demo-langmate",
+  "appId": "1:123:web:abc",
+  "messagingSenderId": "123",
+  "authDomain": "demo-langmate.firebaseapp.com",
+  "storageBucket": "demo-langmate.appspot.com"
+}

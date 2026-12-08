@@ -24,6 +24,8 @@ export function runFirebaseStagingDeploy(dependencies = {}) {
   }
 
   const { projectId } = preflight('staging');
+  if (env.PAIRCHI_ENV !== 'staging' || env.GCLOUD_PROJECT !== projectId)
+    throw new Error('Explicit staging deployment target mismatch.');
   run('npm', ['--prefix', 'functions', 'run', 'build']);
   const deployTarget = 'firestore:rules,firestore:indexes,storage,functions';
   run('firebase', ['deploy', '--only', deployTarget, '--project', projectId]);

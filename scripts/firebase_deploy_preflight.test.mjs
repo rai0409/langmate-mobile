@@ -1,25 +1,57 @@
 import assert from 'node:assert/strict';
-import {
-  PRODUCTION_CONFIRMATION_TOKEN,
-  runFirebaseDeployPreflight,
-} from './firebase_deploy_preflight.mjs';
+import { runFirebaseDeployPreflight } from './firebase_deploy_preflight.mjs';
 
 const aliases = JSON.stringify({
   projects: { staging: 'langmate-staging', production: 'langmate-production' },
 });
+const registration = {
+  ...JSON.parse(aliases).projects,
+  bucket: 'langmate-staging.appspot.com',
+  deployer: 'fixture@langmate-staging.iam.gserviceaccount.com',
+  audience:
+    '//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/fixture/providers/fixture',
+};
+const credential = {
+  type: 'external_account',
+  token_url: 'https://sts.googleapis.com/v1/token',
+  credential_source: { file: 'fixture-oidc-token' },
+  audience: registration.audience,
+  service_account_impersonation_url:
+    'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/' +
+    registration.deployer +
+    ':generateAccessToken',
+};
 function dependencies(overrides = {}) {
   const output = {
     'git status --porcelain': '',
     'git branch --show-current': 'main',
     'git rev-parse HEAD': 'sha',
     'git rev-parse origin/main': 'sha',
-    'firebase use': 'Active project: langmate-staging',
+    'firebase use': 'langmate-staging',
   };
   return {
     exists: () => true,
-    readFile: () => aliases,
+    readFile: (path) =>
+      path === '.firebaserc'
+        ? aliases
+        : path === 'fixture-wif'
+          ? JSON.stringify(credential)
+          : JSON.stringify({
+              firestore: { rules: 'firestore.rules', indexes: 'firestore.indexes.json' },
+              storage: { rules: 'storage.rules' },
+              functions: { source: 'functions' },
+            }),
     run: (command, args) => output[`${command} ${args.join(' ')}`] ?? '',
-    env: {},
+    approvedProjects: registration,
+    env: {
+      PAIRCHI_DATA_POLICY: 'synthetic-only',
+      PAIRCHI_EXTERNAL_PUSH: 'disabled',
+      PAIRCHI_DELETION_DISPATCH: 'disabled',
+      GOOGLE_APPLICATION_CREDENTIALS: 'fixture-wif',
+      PAIRCHI_STORAGE_BUCKET: registration.bucket,
+      PAIRCHI_ENV: 'staging',
+      GCLOUD_PROJECT: 'langmate-staging',
+    },
     ...overrides,
   };
 }
@@ -49,7 +81,7 @@ fails('outdated HEAD', 'staging', {
     c === 'git' && a.join(' ') === 'rev-parse origin/main' ? 'other' : dependencies().run(c, a),
 });
 fails('active project mismatch', 'staging', {
-  run: (c, a) => (c === 'firebase' ? 'Active project: other' : dependencies().run(c, a)),
+  run: (c, a) => (c === 'firebase' ? 'langmate-staging-suffix' : dependencies().run(c, a)),
 });
 fails('missing production token', 'production');
 fails('invalid production token', 'production', { env: { CONFIRM_PRODUCTION_DEPLOY: 'wrong' } });
@@ -58,15 +90,16 @@ assert.deepEqual(runFirebaseDeployPreflight('staging', dependencies()), {
   projectId: 'langmate-staging',
 });
 console.log('PASS staging success');
-assert.deepEqual(
-  runFirebaseDeployPreflight(
-    'production',
-    dependencies({
-      env: { CONFIRM_PRODUCTION_DEPLOY: PRODUCTION_CONFIRMATION_TOKEN },
-      run: (c, a) =>
-        c === 'firebase' ? 'Active project: langmate-production' : dependencies().run(c, a),
-    }),
-  ),
-  { target: 'production', projectId: 'langmate-production' },
-);
-console.log('PASS production success');
+fails('production refuses even a valid former token', 'production', {
+  env: { CONFIRM_PRODUCTION_DEPLOY: 'CONFIRM_PRODUCTION_DEPLOY' },
+});
+fails('unregistered staging', 'staging', { approvedProjects: {} });
+
+for (const key of Object.keys(dependencies().env))
+  fails('missing ' + key, 'staging', { env: { ...dependencies().env, [key]: undefined } });
+fails('collision', 'staging', {
+  approvedProjects: { ...registration, production: registration.staging },
+});
+fails('untrusted issuer target', 'staging', {
+  approvedProjects: { ...registration, audience: registration.audience + '-other' },
+});

@@ -28,9 +28,15 @@ const ALICE = 'alice';
 const BOB = 'bob';
 const CAROL = 'carol';
 
+if (
+  process.env.PAIRCHI_ENV !== 'development' ||
+  process.env.GCLOUD_PROJECT !== 'demo-pairchi-firestore-rules' ||
+  process.env.FIRESTORE_EMULATOR_HOST !== '127.0.0.1:8080'
+)
+  throw new Error('Rules fixtures require the dedicated local test project.');
 const testEnv = await initializeTestEnvironment({
-  projectId: 'demo-langmate',
-  firestore: { rules: readFileSync('firestore.rules', 'utf8') },
+  projectId: 'demo-pairchi-firestore-rules',
+  firestore: { host: '127.0.0.1', port: 8080, rules: readFileSync('firestore.rules', 'utf8') },
 });
 
 let passed = 0;

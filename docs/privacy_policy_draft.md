@@ -67,18 +67,11 @@ the Expo client app.
 
 ## Account Deletion
 
-Users should be able to request deletion of their account and related personal
-data. The current baseline stores a non-destructive request record at
-`accountDeletionRequests/{uid}`. It does not delete real Firebase data.
-
-Actual deletion requires a future server/admin workflow that verifies identity,
-applies retention rules for safety/legal records, removes or anonymizes eligible
-data, and records completion evidence outside the normal client app.
+Authenticated users can submit and cancel requests through the server. Cloud deletion dispatch is disabled. Worker completion and final erasure verification are tracked separately. Shared and safety records are retained pending formal policy approval. See the [draft deletion policy](account_deletion_policy_draft.md).
 
 ## Limitations
 
 - This draft is not legal advice.
-- Actual production deletion is not implemented.
 - Production moderation tooling is not implemented.
 - Final data retention periods are not legally reviewed.
 - Compliance with GDPR, APPI, App Store, Play Store, or other requirements is

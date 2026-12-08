@@ -1,9 +1,12 @@
+import localOptions from '../../config/development-firebase.json';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
+import { initializeApp, type FirebaseApp } from 'firebase/app';
 import * as FirebaseAuth from 'firebase/auth';
 import type { Auth, Persistence } from 'firebase/auth';
-import { getFirestore, type Firestore } from 'firebase/firestore';
-import { getStorage, type FirebaseStorage } from 'firebase/storage';
+import Constants from 'expo-constants';
+import { getFunctions, connectFunctionsEmulator } from 'firebase/functions';
+import { connectFirestoreEmulator, getFirestore, type Firestore } from 'firebase/firestore';
+import { connectStorageEmulator, getStorage, type FirebaseStorage } from 'firebase/storage';
 import { Platform } from 'react-native';
 
 // EXPO_PUBLIC_* vars must be referenced with static dot notation so the
@@ -18,48 +21,36 @@ const firebaseConfig = {
 };
 
 const appEnvironment = process.env.EXPO_PUBLIC_APP_ENV;
-const productionProjectId = process.env.EXPO_PUBLIC_PRODUCTION_FIREBASE_PROJECT_ID;
-const VALID_APP_ENVIRONMENTS = ['local', 'staging', 'production'] as const;
-type AppEnvironment = (typeof VALID_APP_ENVIRONMENTS)[number];
+const host =
+  process.env.EXPO_PUBLIC_EMULATOR_HOST || (Platform.OS === 'android' ? '10.0.2.2' : '127.0.0.1');
 
-function isAppEnvironment(value: string | undefined): value is AppEnvironment {
-  return VALID_APP_ENVIRONMENTS.includes(value as AppEnvironment);
+export function getAppEnvironment() {
+  return appEnvironment === 'local' ? 'development' : appEnvironment;
 }
 
 function firebaseConfigError(): string | null {
-  if (!isAppEnvironment(appEnvironment)) return 'Firebase environment is missing or invalid.';
+  const target = getAppEnvironment();
+  if (!target || !['development', 'staging', 'production'].includes(target))
+    return 'Firebase environment is missing or invalid.';
+  if (target !== 'development') return 'Cloud Firebase registration is awaiting approval.';
+  const config = Constants.expoConfig;
   if (
-    !firebaseConfig.apiKey ||
-    !firebaseConfig.authDomain ||
-    !firebaseConfig.projectId ||
-    !firebaseConfig.storageBucket ||
-    !firebaseConfig.messagingSenderId ||
-    !firebaseConfig.appId
-  ) {
-    return 'Firebase public configuration is incomplete.';
-  }
-  if (
-    appEnvironment === 'production' &&
-    /(^|[-_])(demo|example|test)([-_]|$)/i.test(firebaseConfig.projectId)
-  ) {
-    return 'Production Firebase configuration uses a reserved demo project identifier.';
-  }
-  if (
-    appEnvironment === 'staging' &&
-    productionProjectId &&
-    firebaseConfig.projectId === productionProjectId
-  ) {
-    return 'Staging Firebase configuration matches the declared production project.';
-  }
+    !config ||
+    config.extra?.environment !== target ||
+    config.ios?.bundleIdentifier !== 'com.rai0409.pairchi.dev' ||
+    config.android?.package !== 'com.rai0409.pairchi.dev' ||
+    Constants.easConfig?.projectId ||
+    config.extra?.eas?.projectId
+  )
+    return 'Development build identity mismatch.';
+  if (!['localhost', '127.0.0.1', '10.0.2.2'].includes(host)) return 'Invalid local emulator host.';
+  for (const key of Object.keys(localOptions) as (keyof typeof localOptions)[])
+    if (firebaseConfig[key] && firebaseConfig[key] !== localOptions[key])
+      return 'Firebase configuration conflicts with the development emulator.';
   return null;
 }
-
-export function getFirebaseConfigurationError(): string | null {
+export function getFirebaseConfigurationError() {
   return firebaseConfigError();
-}
-
-export function getAppEnvironment(): AppEnvironment | null {
-  return isAppEnvironment(appEnvironment) ? appEnvironment : null;
 }
 
 export function hasFirebaseConfig(): boolean {
@@ -96,19 +87,14 @@ function initializeFirebaseAuth(app: FirebaseApp): Auth {
 }
 
 if (hasFirebaseConfig()) {
-  firebaseApp =
-    getApps()[0] ??
-    initializeApp({
-      apiKey: firebaseConfig.apiKey!,
-      authDomain: firebaseConfig.authDomain!,
-      projectId: firebaseConfig.projectId!,
-      storageBucket: firebaseConfig.storageBucket,
-      messagingSenderId: firebaseConfig.messagingSenderId,
-      appId: firebaseConfig.appId!,
-    });
+  firebaseApp = initializeApp(localOptions, 'pairchi-development');
   auth = initializeFirebaseAuth(firebaseApp);
+  FirebaseAuth.connectAuthEmulator(auth, 'http://' + host + ':9099', { disableWarnings: true });
   db = getFirestore(firebaseApp);
+  connectFirestoreEmulator(db, host, 8080);
   storage = getStorage(firebaseApp);
+  connectStorageEmulator(storage, host, 9199);
+  connectFunctionsEmulator(getFunctions(firebaseApp, 'asia-northeast1'), host, 5001);
 }
 
 export { firebaseApp, auth, db, storage };

@@ -19,8 +19,7 @@
 // VALIDATION & DEPLOY:
 //   - These rules have been exercised with the Firebase Emulator Suite
 //     (npm run test:rules). Re-run after any change.
-//   - Deploy manually only AFTER review:
-//       firebase deploy --only firestore:rules
+//   - Cloud deployment is closed pending isolated staging registration.
 //   - Prompt007 did NOT deploy these to the real project.
 //
 // PRODUCTION CAVEATS:

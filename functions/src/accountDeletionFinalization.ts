@@ -1,3 +1,4 @@
+import { localRuntime } from './config/isolation';
 import { randomUUID } from 'node:crypto';
 import { getAuth } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
@@ -112,6 +113,7 @@ export function completionNotificationEligible(_state: unknown): boolean {
 }
 
 export async function reconcileDeletion(event: DocumentSnapshot, previousRun?: string) {
+  if (!localRuntime()) return 'dispatch_disabled';
   const db = event.ref.firestore;
   const uid = event.id;
   const generation = snapshotGeneration(event);
@@ -208,6 +210,7 @@ export function finishObservation(
   runId: string,
   results: Record<string, Observation>,
 ) {
+  if (!localRuntime()) return 'dispatch_disabled';
   const db = event.ref.firestore;
   const record = db.collection('accountDeletionFinalizations').doc(event.id);
   return db.runTransaction(async (tx) => {

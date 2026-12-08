@@ -7,7 +7,7 @@ workflows that should not run in the Expo client.
 
 * Server-authority unread count scaffold for new chat messages
 * Expo Push provider abstraction, outbox delivery, retry, and receipt checks
-* Account deletion workflow placeholders with no destructive deletion
+* Account deletion lifecycle, fenced worker, and finalization checks
 * Moderation workflow constants and notes with no admin dashboard
 
 ## Setup
@@ -18,9 +18,7 @@ npm install
 npm run build
 ```
 
-The workspace uses Firebase Admin SDK application default credentials at
-runtime. Do not commit service accounts, push provider credentials, API keys, or
-project-specific secrets.
+Runtime handlers require the explicitly selected development project and loopback suite. Use a credential-free environment.
 
 ## Notification outbox and Expo Push
 
@@ -32,16 +30,8 @@ permanent failures are terminal. The scheduled worker retries due records and
 checks Expo tickets for delivery receipts. Message bodies are never copied to
 the outbox or notification body.
 
-Set `EXPO_ACCESS_TOKEN` through the reviewed Functions secret/environment
-configuration before production deployment. With no token, production fails
-closed and records `provider_not_configured`. `PUSH_PROVIDER=fake` is allowed
-only in emulator/test environments and is used by `npm run test:functions:push`.
-No external Expo API calls are made by CI.
+The isolated emulator uses the fake provider. Cloud delivery stops before claim or state changes. Production credentials are unnecessary.
 
 ## Deployment
 
-Review environment, regions, IAM, and billing controls before deployment:
-
-```bash
-npm run deploy
-```
+The repository staging wrapper checks project registration and refuses unprovisioned environments. Direct Functions deployment is disabled. See [Firebase environments](../docs/firebase-environments.md).

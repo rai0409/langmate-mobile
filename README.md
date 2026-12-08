@@ -70,8 +70,7 @@ exchange apps. No third-party branding, UI, text, or assets are copied.
 * Preview mode: clearly-labeled mock profiles in Discover when Firebase is not
   configured or no real candidates exist (mock data is never written to
   Firestore)
-* Setup screen when Firebase env vars are missing (the app never crashes on
-  missing config)
+* Setup screen when the environment selection or development identity is invalid
 * Profile shows the current signed-in email/UID and a clear Logout button for
   safer Web QA account switching
 * Local-only moderation fixture workflow
@@ -88,133 +87,18 @@ exchange apps. No third-party branding, UI, text, or assets are copied.
 * Real payments / paid plan purchase flow
 * Real push delivery
 * Production moderation tooling
-* Production account deletion processor
+* Production deletion dispatch (disabled)
 * Admin moderation dashboard
 * Final legally reviewed privacy policy / terms / retention policy
 * App Store / Google Play release flow
 
 ## Push notification delivery
 
-Message-created Functions write one deterministic `notificationOutbox` document
-per recipient event. The Expo provider claims that record with a Firestore
-lease, sends only a privacy-preserving title/body plus `matchId`, sender ID,
-message ID, and notification type, then stores Expo ticket IDs. A scheduled
-worker retries transient failures with exponential backoff (maximum five
-attempts) and checks tickets for Expo receipts. `DeviceNotRegistered` disables
-only the mapped device token.
+Local message handlers create outbox records. Delivery and receipt tests use the fake provider in the isolated Emulator Suite. External delivery and cloud dispatch are disabled. Run `npm --prefix functions run test:push:unit` and `npm run test:functions:push` for local checks.
 
-Clients register an Expo token only after Firebase authentication, on a real
-iOS/Android device. Web, simulators, denied permissions, absent project IDs,
-and token errors are safely skipped. Tokens are device-scoped at
-`users/{uid}/pushTokens/{installationId}`; the raw token is never a document
-ID. Logout best-effort disables the local device record.
+## Local development
 
-For local Functions emulator tests, `PUSH_PROVIDER=fake` selects a fake
-provider; it is intentionally rejected outside emulator/test environments.
-Production requires the Firebase Functions `EXPO_ACCESS_TOKEN` environment
-secret/value; a missing value records a terminal `provider_not_configured`
-failure rather than pretending delivery succeeded. Configure that value with
-your reviewed Firebase secret/environment process; do not commit it.
-
-Run the focused checks with:
-
-```bash
-npm --prefix functions run test:push:unit
-npm run test:functions:push
-```
-
-Expo Go may not provide the native notification behavior required by a release
-configuration. Test a development build and then an iOS/Android physical
-device: sign in, accept permission, send a message from a second account,
-confirm the receipt-backed delivery record, then sign out and confirm the
-local device token is disabled. Actual production Expo credentials and physical
-device delivery remain release-gate verification work.
-
-## Current local development port
-
-This repository uses **port `8080`** for local Web development.
-
-Recommended local Web startup command:
-
-```bash
-cd /home/rai/dev/langexchange/langexchange_mobile
-npm run web:8080
-```
-
-Open:
-
-```text
-http://localhost:8080
-```
-
-For WSL / LAN / another device access, use:
-
-```bash
-cd /home/rai/dev/langexchange/langexchange_mobile
-npm run web:8080:host
-```
-
-Then open the host machine's IP address on port `8080`, for example:
-
-```text
-http://<your-host-ip>:8080
-```
-
-If port `8080` is already in use, check the process first:
-
-```bash
-lsof -i :8080 || true
-```
-
-Stop only the process you intentionally want to stop, then restart Expo on
-port `8080`.
-
-## Setup
-
-1. Create a Firebase project at https://console.firebase.google.com.
-2. Enable **Authentication → Email/Password**.
-3. Enable **Cloud Firestore**.
-4. Enable **Firebase Storage**.
-5. Add a **Web app** in Project settings and copy its config values.
-6. In this directory:
-
-   ```bash
-   cp .env.example .env
-   # fill in every EXPO_PUBLIC_FIREBASE_* value from your Firebase web app
-   npm install
-   ```
-
-### .env variables
-
-```text
-EXPO_PUBLIC_FIREBASE_API_KEY=
-EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=
-EXPO_PUBLIC_FIREBASE_PROJECT_ID=
-EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET=
-EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=
-EXPO_PUBLIC_FIREBASE_APP_ID=
-```
-
-Expo inlines `EXPO_PUBLIC_*` variables at build time — restart the dev server
-after changing `.env`. Without config the app shows the Setup Required screen.
-
-Note: on native Expo Go builds, Firebase Auth is initialized with
-`@react-native-async-storage/async-storage` so email/password sessions should
-survive a full Expo Go restart. Web keeps the Firebase SDK default persistence.
-
-## Run
-
-Use port `8080` for Web development:
-
-```bash
-npm start                         # Expo dev server
-npm run web                       # default Web dev server
-npm run web:8080                  # Web dev server on port 8080
-npm run web:8080:host             # Web dev server on 0.0.0.0:8080
-npm run android                   # Android emulator/device
-npm run ios                       # iOS simulator/device
-npm run test:types                # TypeScript check (tsc --noEmit)
-```
+Follow the [development runbook](docs/firebase-environments.md) from the repository root. Build Functions, start the four emulators for `demo-langmate`, then run `npm run web` (Metro 8081). Android Emulator and iOS Simulator targets are documented there. Physical-device connectivity remains unverified.
 
 ## Firebase collections
 
@@ -228,7 +112,7 @@ npm run test:types                # TypeScript check (tsc --noEmit)
 | `matches/{matchId}/memberStates/{uid}` | auth uid                     | unreadCount, lastReadAt, muted           |
 | `blocks/{blockerUid_blockedUid}`      | `${blockerUid}_${blockedUid}` | block record                             |
 | `reports/{autoId}`                    | auto-ID                       | report record                            |
-| `accountDeletionRequests/{uid}`       | auth uid                      | non-destructive account deletion request |
+| `accountDeletionRequests/{uid}`       | auth uid                      | server-managed deletion request |
 
 The deployable Firestore rules for these collections are in
 `firestore.rules`.
@@ -261,7 +145,7 @@ The example assumes:
 * authenticated users may read profile photos
 * only the signed-in owner may write `profilePhotos/{uid}/avatar.jpg`
 
-Before production deployment, review and deploy Storage rules manually.
+Cloud deployment is closed.
 
 ## Security rules
 
@@ -307,10 +191,9 @@ rules deny client-side writes to another user's recipient unread state, while
 the client still writes messages and match previews. Firebase Functions/Admin
 SDK handles recipient unread increments after
 `matches/{matchId}/messages/{messageId}` creation and creates a
-`notificationOutbox/{autoId}` handoff. A local client fallback remains behind
+`notificationOutbox/{idempotencyKey}` handoff. A local client fallback remains behind
 `USE_SERVER_UNREAD_AUTHORITY=false` for environments without deployed
-Functions, but it is not the normal deployed path. Real push delivery is not
-implemented yet, and deployment is not confirmed.
+Functions, but it is not the normal deployed path. External Push delivery is disabled.
 
 Local match creation Functions E2E:
 
@@ -324,7 +207,7 @@ npm run test:functions:match
 npm run test:rules
 ```
 
-This runs the Firebase Emulator with the `demo-langmate` project and executes:
+This runs the Firebase Emulator with the `demo-pairchi-firestore-rules` project and executes:
 
 ```text
 rules-tests/firestore.test.mjs
@@ -338,45 +221,11 @@ If the emulator cannot start because port `8080` is already in use, check:
 lsof -i :8080 || true
 ```
 
-Then either stop the conflicting process or configure a different Firestore
-emulator port in `firebase.json`. The app's Web development port is also
-documented as `8080`, so avoid running Expo Web and the Firestore emulator on
-the same host/port at the same time unless the emulator is reconfigured.
-
-### Apply Firestore rules manually
-
-After reviewing and validating:
-
-```bash
-firebase deploy --only firestore:rules
-```
-
-Then re-run the real two-account E2E flow:
-
-```text
-Auth → Profile → Discover → Match → Chat → Report → Block
-```
+Reserve port 8080 for Firestore and use 8081 for Metro.
 
 ## Storage rules
 
-A Storage rules example exists at:
-
-```text
-storage.rules.example
-```
-
-Review it before production. A minimal expected policy is:
-
-```text
-- authenticated users can read profile photos
-- only the owner can write profilePhotos/{uid}/avatar.jpg
-```
-
-Deploy Storage rules manually only after review:
-
-```bash
-firebase deploy --only storage
-```
+`storage.rules` checks ownership and account state. Run `npm run test:storage-rules` against its dedicated demo emulator.
 
 ## Prompt004 hardening
 
@@ -392,7 +241,7 @@ Local hardening applied on top of the initial product preview:
 * **Preview mode vs real Firebase mode.** Preview mode exists for a
   credential-free demo. Preview data is never written to Firestore.
 * **Empty messages** are rejected at the repository level.
-* **Firebase config guard.** Missing Firebase config shows a Setup Required
+* **Firebase config guard.** Invalid environment settings show a Setup Required
   screen instead of crashing.
 
 ## UX and safety hardening
@@ -463,39 +312,15 @@ Production moderation still requires a trusted server-side path, such as:
 
 Do not expose admin review or moderation writes in the normal client app.
 
-## Privacy and account deletion baseline
+## Account deletion
 
-The project includes a privacy/account-deletion baseline for the Web + Firebase
-backend path. Draft documents may exist under `docs/` and require legal review
-before public use.
+The client calls `requestAccountDeletion` and `cancelAccountDeletion` with an authenticated, revocation-checked ID token. Owners can read their request. Rules deny direct client writes. Initial submission and reapplication require authentication within the past five minutes. Cancellation checks the token and request generation and can succeed until the first claim commits.
 
-Implemented baseline:
+The server sets the grace deadline (default seven days). Reapplication after cancellation starts a fresh UUID generation and grace period. Each worker transaction fences writes by request generation, lease owner, attempt and live lease. The worker reserves Storage and Auth operations before dispatch. An unresolved reservation prevents automatic takeover even after lease expiry.
 
-* non-destructive Firestore request record:
-  `accountDeletionRequests/{uid}`
-* Firestore rules allowing a signed-in user to create/update/get only their own
-  deletion request
-* Firestore rules denying normal users from listing deletion requests, reading
-  another user's request, or deleting request/data records
-* local-only fixture validator:
+At first claim the worker removes discoverability. Firestore and Storage Rules restrict normal access during processing and after completion. Owners retain access to their request. Incoming and outgoing blocks, reports and shared information including matches and messages are retained. The formal retention policy awaits approval.
 
-```bash
-npm run account-deletion:fixture
-```
-
-The fixture does not connect to Firebase and does not delete or modify real data.
-
-Not implemented:
-
-* real Firebase data deletion
-* Firebase Auth account deletion
-* Admin SDK script
-* Cloud Function
-* production deletion processor
-* legally reviewed retention schedule
-* GDPR/APPI/App Store/Play Store compliance claim
-
-Production account deletion requires a trusted server-side workflow.
+`completed` records worker completion for one generation. Separate server-side reconciliation ends at `verification_blocked` even when its local checks find no residue. Operational promotion to `verified` and erasure-complete notifications are prohibited. Cloud deletion dispatch remains disabled. See the [worker lifecycle and recovery procedure](docs/account_deletion_server_workflow.md).
 
 ## Auth logout and Web test-user switching
 
@@ -514,111 +339,9 @@ For Web QA, always logout before switching from one test user to another:
 Do not hardcode or paste test-user passwords into app code, artifacts, or QA
 notes.
 
-## Web beta QA checklist
+## Local QA
 
-Use port `8080` for the local Web QA pass:
-
-```bash
-cd /home/rai/dev/langexchange/langexchange_mobile
-npx expo start --web --port 8080 -c
-```
-
-Then follow the Web beta QA checklist if present, for example:
-
-```text
-docs/web_beta_qa_checklist.md
-```
-
-Manual browser QA remains pending until the tester runs the checklist and
-provides evidence. Do not paste test passwords, secrets, `.env` values, or full
-Firebase config values into QA notes.
-
-## Mobile Expo Go testing
-
-Use a real iPhone or Android device on the same Wi-Fi network when possible:
-
-```bash
-npx expo start -c
-```
-
-If LAN discovery is blocked by the network, use a tunnel:
-
-```bash
-npx expo start --tunnel -c
-```
-
-Recommended private-beta smoke test:
-
-1. Open the QR code in Expo Go.
-2. Sign up or log in with two test accounts on two devices or one device plus
-   Web.
-3. Complete profile setup for both accounts.
-4. Add or update a profile photo from Profile.
-5. Fully close Expo Go and reopen it; the signed-in account should remain
-   signed in on native.
-6. Use Profile → Sign Out, then log back in.
-7. Verify Discover, Connect, mutual Match creation, Chat send/receive, Report,
-   Block, post-block filtering in Discover/Matches, and blocked-state Chat UI.
-
-## Manual verification checklist
-
-### A. No-Firebase mode
-
-1. Ensure no `.env` exists, or leave the Firebase values empty.
-
-2. Install dependencies:
-
-   ```bash
-   npm install
-   ```
-
-3. Run TypeScript check:
-
-   ```bash
-   npm run test:types
-   ```
-
-4. Run Web export:
-
-   ```bash
-   npx expo export --platform web
-   ```
-
-5. Start Web on port `8080`:
-
-   ```bash
-   npx expo start --web --port 8080 -c
-   ```
-
-6. Confirm SetupRequiredScreen appears and the app does not crash.
-
-### B. Firebase mode
-
-1. Copy and fill `.env`:
-
-   ```bash
-   cp .env.example .env
-   ```
-
-2. Fill in the Firebase config values. Never commit `.env`.
-
-3. Start Web on port `8080`:
-
-   ```bash
-   npx expo start --web --port 8080 -c
-   ```
-
-4. Sign up with a new email/password.
-
-5. Complete onboarding.
-
-6. Open Profile.
-
-7. Select a profile photo.
-
-8. Confirm the photo appears after upload.
-
-9. Confirm other screens still render profiles with either photo or initials.
+Use the [Web QA checklist](docs/web_beta_qa_checklist.md) with synthetic accounts in the development suite. Complete onboarding before the two-account checks below.
 
 ### C. Two-account match
 
@@ -666,25 +389,7 @@ npm run moderation:fixture
 npm run account-deletion:fixture
 ```
 
-If `npm run test:rules` fails because port `8080` is already in use, stop the
-conflicting process or configure a different Firestore emulator port before
-re-running the rules test.
-
-## Known local port conflict
-
-Both Expo Web and the Firestore emulator may try to use port `8080`.
-
-This repo uses port `8080` for Expo Web local development. Therefore:
-
-* run Expo Web on `8080` when doing browser QA
-* do not run Firestore emulator on the same port at the same time
-* if rules tests fail with "port taken", check:
-
-```bash
-lsof -i :8080 || true
-```
-
-Then stop the conflicting process or update the emulator port in `firebase.json`.
+Rules tests start a dedicated emulator. Run them separately from the development suite to keep port 8080 available.
 
 ## Current status summary
 
@@ -704,13 +409,13 @@ Matches/Chat → profile navigation: implemented
 Report/Block confirmation: implemented
 Blocked-state chat restriction: implemented
 Firestore rules: implemented locally, deployment not confirmed
-Storage rules: example added, deployment not confirmed
+Storage rules: implemented locally, deployment not confirmed
 Moderation fixture: local-only
-Account deletion fixture: local-only
-Push notifications: not implemented
+Account deletion: authenticated lifecycle and fenced worker implemented locally; cloud dispatch disabled
+Push notifications: local fake-provider tests; external delivery disabled
 Payments: not implemented
-Cloud Functions workspace: scaffolded, deployment not confirmed
-Server-authority unread path: client switch prepared, deployment not confirmed
+Cloud Functions workspace: local handlers implemented, deployment not confirmed
+Server-authority unread path: local Functions implemented, deployment not confirmed
 Admin dashboard: not implemented
 App Store / Google Play release: not implemented
 ```

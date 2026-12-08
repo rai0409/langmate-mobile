@@ -11,7 +11,7 @@
 //
 // To review the rules:      open firestore.rules
 // To validate locally:      npm run test:rules   (Firebase Emulator)
-// To deploy (after review):  firebase deploy --only firestore:rules
+// Deployment approval: see docs/firebase-environments.md.
 //
 // Neither file is auto-deployed by any prompt.
 // ============================================================
