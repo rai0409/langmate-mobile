@@ -48,11 +48,7 @@ local/admin data model baseline; it is not a production moderation service.
 
 ## Account Deletion and Termination
 
-Users should be able to request account deletion. The current app baseline can
-store an account deletion request record, but actual deletion requires a future
-server-side processor and retention review. Some records may need to be
-retained, anonymized, or delayed where required for safety, abuse prevention,
-legal obligations, or dispute handling.
+Authenticated users can submit and cancel requests through the server. Cloud deletion dispatch is disabled. Worker completion and final erasure verification are tracked separately. Shared and safety records are retained pending formal policy approval. See the [draft deletion policy](account_deletion_policy_draft.md).
 
 ## Disclaimers To Review
 

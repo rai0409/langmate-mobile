@@ -1,3 +1,4 @@
+import { localRuntime } from '../functions/lib/config/isolation.js';
 import { createRequire } from 'node:module';
 
 const projectId = 'demo-langmate';
@@ -16,6 +17,8 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) {
 const requireFromFunctions = createRequire(new URL('../functions/package.json', import.meta.url));
 const { initializeApp } = requireFromFunctions('firebase-admin/app');
 const { FieldValue, getFirestore } = requireFromFunctions('firebase-admin/firestore');
+
+if (!localRuntime()) throw new Error('Synthetic data requires the isolated emulator suite.');
 
 initializeApp({ projectId });
 

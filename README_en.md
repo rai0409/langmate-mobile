@@ -36,22 +36,21 @@ exchange apps. No third-party branding, UI, text, or assets are copied.
 - Preview mode: clearly-labeled mock profiles in Discover when Firebase is not
   configured or no real candidates exist (mock data is never written to
   Firestore)
-- Setup screen when Firebase env vars are missing (the app never crashes on
-  missing config)
+- Setup screen when the environment selection or development identity is invalid
 - Profile shows the current signed-in email/UID and a clear Logout button for
   safer Web QA account switching
 
 ## Not implemented yet
 
 - Real AI translation/correction/reply suggestions (buttons show mock previews)
-- Push notifications
+- External Push delivery (disabled)
 - Media upload (avatars are initials only)
 - Voice messages
 - Deployed Firestore security rules (production-oriented rules exist and are
   emulator-validated in `firestore.rules`, but are not yet deployed — see
   **Security rules** below)
 - Production moderation tooling
-- Production account deletion processor
+- Production deletion dispatch (disabled)
 - Final legally reviewed privacy policy / terms / retention policy
 - Video/audio calls
 - Payments
@@ -78,51 +77,21 @@ required for any of it):
   returns safe human-readable messages and never stringifies arbitrary
   objects; `logDevError` (`src/utils/logging.ts`) logs concise context-tagged
   warnings in development only. Firestore listeners now surface errors to the
-  UI (Matches/Chat warnings) instead of failing silently. Missing Firebase
-  config produces: "Firebase is not configured. Add EXPO_PUBLIC_FIREBASE_*
-  values to .env and restart Expo."
-- **Preview mode vs real Firebase mode.** Preview mode exists for a
-  credential-free demo: with no `.env`, Discover shows clearly-labeled mock
-  profiles and **preview data is never written to Firestore** — Connect,
-  Report, and Block on preview profiles show a "Preview only — nothing was
-  saved" notice instead of writing. Real mode requires the
-  `EXPO_PUBLIC_FIREBASE_*` values in `.env`.
+UI (Matches/Chat warnings). Invalid development settings show the setup screen.
+
 - **Empty messages** are rejected at the repository level (trimmed before
   writing; empty text throws a friendly error).
 - **Firebase E2E remains pending.** Nothing in this hardening pass has been
   verified against a real Firebase project yet; `firestore.rules.example`
   remains example-only and undeployed.
 
-## Setup
+## Local development
 
-1. Create a Firebase project at <https://console.firebase.google.com>.
-2. Enable **Authentication → Email/Password** and **Cloud Firestore**.
-3. Add a **Web app** in Project settings and copy its config values.
-4. In this directory:
+Follow the [development runbook](docs/firebase-environments.md) from the repository root. Build Functions, start the four emulators for `demo-langmate`, then run `npm run web` (Metro 8081). Android Emulator and iOS Simulator targets are documented there. Physical-device connectivity remains unverified.
 
-   ```bash
-   cp .env.example .env
-   # fill in every EXPO_PUBLIC_FIREBASE_* value from your Firebase web app
-   npm install
-   ```
+## Push notification delivery
 
-### .env variables
-
-```
-EXPO_PUBLIC_FIREBASE_API_KEY=
-EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=
-EXPO_PUBLIC_FIREBASE_PROJECT_ID=
-EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET=
-EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=
-EXPO_PUBLIC_FIREBASE_APP_ID=
-```
-
-Expo inlines `EXPO_PUBLIC_*` variables at build time — restart the dev server
-after changing `.env`. Without config the app shows the Setup Required screen.
-
-Note: on native Expo Go builds, Firebase Auth is initialized with
-`@react-native-async-storage/async-storage` so email/password sessions should
-survive a full Expo Go restart. Web keeps the Firebase SDK default persistence.
+Local message handlers create outbox records. Delivery and receipt tests use the fake provider in the isolated Emulator Suite. External delivery and cloud dispatch are disabled. Run `npm --prefix functions run test:push:unit` and `npm run test:functions:push` for local checks.
 
 ## Security rules
 
@@ -151,31 +120,12 @@ npm run test:rules
 ```
 
 Runs the Firebase Emulator (no real project, no credentials — uses the
-`demo-langmate` emulator project) and executes `rules-tests/firestore.test.mjs`.
+`demo-pairchi-firestore-rules` emulator project) and executes `rules-tests/firestore.test.mjs`.
 Requires Java (the Firestore emulator is a JVM process) and the dev
 dependencies `firebase-tools` + `@firebase/rules-unit-testing`. Prompt007 run:
 **33 passed, 0 failed**.
 
-### Apply rules (manual, after validation)
-
-Prompt007 does **not** deploy. After reviewing and re-validating, deploy
-manually:
-
-```bash
-firebase deploy --only firestore:rules
-```
-
-Then re-run the real two-account E2E (Auth → Profile → Discover → Match →
-Chat → Report → Block) against the enforced rules, including the block
-filtering recheck (`artifacts/mobile_mvp/prompt007_block_filtering_recheck_plan.md`).
-
-### Reminders & remaining production needs
-
-- `.env` must remain git-ignored (it is — never commit or print it).
-- Still needed before a real launch: an **admin moderation workflow**
-  (reports are write-only from clients and need server-side review),
-  optionally **Cloud Functions / server-side enforcement of mutual-match
-  creation** for stronger guarantees, and **production monitoring/logging**.
+Cloud deployment remains closed.
 
 ## Moderation workflow status
 
@@ -209,50 +159,15 @@ Do not expose admin review or moderation writes in the normal client app.
 Before public launch, reports need a real admin review/triage/action workflow,
 audit trail, and operational policy.
 
-## Privacy and account deletion baseline
+## Account deletion
 
-Prompt017 adds a privacy/account-deletion baseline for the Web + Firebase
-backend path. These documents are drafts only and require legal review before
-public use:
+The client calls `requestAccountDeletion` and `cancelAccountDeletion` with an authenticated, revocation-checked ID token. Owners can read their request. Rules deny direct client writes. Initial submission and reapplication require authentication within the past five minutes. Cancellation checks the token and request generation and can succeed until the first claim commits.
 
-- `docs/privacy_policy_draft.md`
-- `docs/terms_draft.md`
-- `docs/account_deletion_policy_draft.md`
-- `docs/data_retention_policy_draft.md`
+The server sets the grace deadline (default seven days). Reapplication after cancellation starts a fresh UUID generation and grace period. Each worker transaction fences writes by request generation, lease owner, attempt and live lease. The worker reserves Storage and Auth operations before dispatch. An unresolved reservation prevents automatic takeover even after lease expiry.
 
-What is implemented:
+At first claim the worker removes discoverability. Firestore and Storage Rules restrict normal access during processing and after completion. Owners retain access to their request. Incoming and outgoing blocks, reports and shared information including matches and messages are retained. The formal retention policy awaits approval.
 
-- A non-destructive Firestore request record:
-  `accountDeletionRequests/{uid}`.
-- Firestore rules allowing a signed-in user to create/update/get only their
-  own deletion request.
-- Firestore rules denying normal users from listing deletion requests, reading
-  another user's request, or deleting request/data records.
-- Emulator rules tests for the owner-only account deletion request boundary.
-- A local-only fixture validator:
-
-```bash
-npm run account-deletion:fixture
-```
-
-The fixture reads `scripts/fixtures/account_deletion_requests_fixture.json`,
-validates request shapes, and prints normalized output. It does **not** connect
-to Firebase, does **not** require Admin SDK credentials, and does **not** delete
-or modify real data.
-
-What is not implemented:
-
-- No real Firebase data deletion.
-- No Firebase Auth account deletion.
-- No Admin SDK script, Cloud Function, or production deletion processor.
-- No final legally reviewed retention schedule.
-- No GDPR/APPI/App Store/Play Store compliance claim.
-
-Production account deletion requires a trusted server-side workflow using
-Firebase Admin SDK or Cloud Functions. That workflow must verify identity,
-apply the legally reviewed retention policy, delete or anonymize eligible data,
-preserve required safety/audit records, and record completion evidence outside
-the normal client app.
+`completed` records worker completion for one generation. Separate server-side reconciliation ends at `verification_blocked` even when its local checks find no residue. Operational promotion to `verified` and erasure-complete notifications are prohibited. Cloud deletion dispatch remains disabled. See the [worker lifecycle and recovery procedure](docs/account_deletion_server_workflow.md).
 
 ## Auth logout and Web test-user switching
 
@@ -276,87 +191,9 @@ and refreshing again to confirm the Auth screen is shown.
 
 More detail: `docs/auth_logout_ux_hardening.md`.
 
-## Web beta QA checklist
+## Local QA
 
-Prompt020 prepares the PC Web + Firebase backend beta QA pass. Use:
-
-```bash
-cd /home/rai/dev/langexchange/langexchange_mobile
-npx expo start --web -c
-```
-
-Then follow `docs/web_beta_qa_checklist.md`. Manual browser QA remains pending
-until the tester runs the checklist and provides evidence. Do not paste test
-passwords, secrets, `.env` values, or full Firebase config values into QA notes.
-
-## Firebase collections
-
-| Collection | Document ID | Contents |
-| --- | --- | --- |
-| `profiles/{uid}` | auth uid (never auto-ID) | Profile |
-| `swipes/{fromUid_toUid}` | `${fromUid}_${toUid}` | skip/connect swipe |
-| `matches/{matchId}` | sorted pair `uidA_uidB` | memberUids, lastMessage, lastSentAt |
-| `matches/{matchId}/messages/{autoId}` | auto-ID | fromUid, text, createdAt |
-| `blocks/{blockerUid_blockedUid}` | `${blockerUid}_${blockedUid}` | block record |
-| `reports/{autoId}` | auto-ID | report record |
-| `accountDeletionRequests/{uid}` | auth uid | non-destructive account deletion request |
-
-The deployable rules for these collections are in `firestore.rules` (see
-**Security rules** above).
-
-## Run
-
-```bash
-npm start          # Expo dev server (QR code for Expo Go)
-npm run web        # run in the browser
-npm run android    # Android emulator/device
-npm run ios        # iOS simulator/device
-npm run test:types # TypeScript check (tsc --noEmit)
-```
-
-## Mobile Expo Go testing
-
-Use a real iPhone or Android device on the same Wi-Fi network when possible:
-
-```bash
-npx expo start -c
-```
-
-If LAN discovery is blocked by the network, use a tunnel:
-
-```bash
-npx expo start --tunnel -c
-```
-
-Recommended private-beta smoke test:
-
-1. Open the QR code in Expo Go.
-2. Sign up or log in with two test accounts on two devices or one device plus
-   web.
-3. Complete profile setup for both accounts.
-4. Fully close Expo Go and reopen it; the signed-in account should remain
-   signed in on native.
-5. Use Profile -> Sign Out, then log back in.
-6. Verify Discover, Connect, mutual Match creation, Chat send/receive, Report,
-   Block, and post-block filtering in Discover and Matches.
-
-## Manual verification checklist
-
-### A. No-Firebase mode (no credentials needed)
-
-1. Ensure no `.env` (or empty values)
-2. `npm install`
-3. `npm run test:types` — passes
-4. `npx expo export --platform web` — builds without credentials
-5. `npm run web` — SetupRequiredScreen appears; the app does not crash
-
-### B. Firebase mode
-
-1. `cp .env.example .env` and fill in the Firebase config values (never commit `.env`)
-2. `npm install`
-3. `npx expo start -c` (cache clear so new env values are inlined), then open web/Expo Go
-4. Sign up with a new email/password
-5. Complete onboarding (name, languages, level, goal, bio) and save
+Use the [Web QA checklist](docs/web_beta_qa_checklist.md) with synthetic accounts in the development suite. Complete onboarding before the two-account checks below.
 
 ### C. Two-account match
 

@@ -9,6 +9,7 @@ import tseslint from 'typescript-eslint';
 const applicationFiles = ['App.tsx', 'index.ts', 'src/**/*.{ts,tsx}'];
 const functionsFiles = ['functions/src/**/*.ts'];
 const nodeFiles = [
+  'app.config.js',
   ...functionsFiles,
   'functions/tests/**/*.{js,mjs,ts}',
   'scripts/**/*.{js,mjs,ts}',

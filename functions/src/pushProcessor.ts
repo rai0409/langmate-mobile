@@ -1,3 +1,4 @@
+import { localRuntime } from './config/isolation';
 import { accountsAvailable } from './accountAccess';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -138,6 +139,7 @@ export async function processOutboxById(
   provider: PushProvider | null = getPushProvider(),
   afterClaim?: () => Promise<void>,
 ): Promise<void> {
+  if (!localRuntime()) return;
   const started = Date.now();
   const outbox = await claim(db, outboxId);
   if (!outbox) return;
@@ -280,6 +282,7 @@ export async function processReceipts(
   db: Firestore,
   provider: PushProvider | null = getPushProvider(),
 ): Promise<void> {
+  if (!localRuntime()) return;
   if (!provider) return;
   const snapshot = await db
     .collection('notificationOutbox')
@@ -370,6 +373,7 @@ export const deliverNotificationOutbox = onDocumentCreated(
 );
 
 export const retryNotificationOutbox = onSchedule('every 5 minutes', async () => {
+  if (!localRuntime()) return;
   const db = (await import('firebase-admin/firestore')).getFirestore();
   const retryable = await db
     .collection('notificationOutbox')

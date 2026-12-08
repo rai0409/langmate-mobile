@@ -16,18 +16,7 @@ values in notes, screenshots, artifacts, or source code.
 
 ## B. Start App
 
-```bash
-cd /home/rai/dev/langexchange/langexchange_mobile
-npx expo start --web -c
-```
-
-Optional export check:
-
-```bash
-cd /home/rai/dev/langexchange/langexchange_mobile
-npx expo export --platform web
-rm -rf dist
-```
+Follow the [development runbook](firebase-environments.md), then open the local Web app on port 8081.
 
 ## C. Test-User Switching
 
@@ -116,11 +105,7 @@ Always logout before switching users:
 
 ## J. Account Deletion Request Baseline
 
-- Current status is backend/rules/docs baseline only.
-- No production deletion processor exists.
-- Do not delete real data.
-- If no account deletion UI is present, mark this as `NOT IMPLEMENTED` for UI
-  and `PASS` only for local rules/fixture verification.
+- Use a synthetic account to submit, cancel and reapply through the authenticated UI. Verify the new generation and server deadline. Record actual observations. Cloud dispatch remains closed.
 
 ## K. Error Logging / Observability
 

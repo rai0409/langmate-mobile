@@ -1,3 +1,4 @@
+import { localRuntime } from './config/isolation';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   FieldValue,
@@ -145,10 +146,14 @@ function withClaim<T>(
 export async function deleteProfilePhotos(
   uid: string,
   renewReservation: () => Promise<void>,
-  bucket = getStorage().bucket(),
+  testBucket?: ReturnType<ReturnType<typeof getStorage>['bucket']>,
 ) {
   if (!uid || uid.includes('/') || uid === '.' || uid === '..')
     throw new Error('Invalid photo owner');
+  if (!localRuntime()) throw new Error('Storage dispatch is disabled.');
+  const bucket = testBucket ?? getStorage().bucket();
+  if (bucket.name !== 'demo-langmate.appspot.com')
+    throw new Error('Storage bucket is not approved.');
   const prefix = 'profilePhotos/' + uid + '/';
   const [files] = await bucket.getFiles({ prefix });
   // Await each RPC. A failed call must never leave sibling deletes running in the background.
@@ -170,6 +175,7 @@ export async function processDeletion(
   adapter?: DeletionTestAdapter,
   expectedGeneration?: string,
 ): Promise<void> {
+  if (!localRuntime()) return;
   const ref = db.doc('accountDeletionRequests/' + uid);
   const now = adapter?.now ?? Date.now;
   const claim = await claimRequest(db, ref, now, expectedGeneration);
@@ -303,6 +309,7 @@ export async function processDeletion(
 }
 
 export async function processDueRequests(db: Firestore, adapter?: DeletionTestAdapter) {
+  if (!localRuntime()) return;
   const requests = db.collection('accountDeletionRequests');
   const cutoff = Timestamp.fromMillis(adapter?.now?.() ?? Date.now());
   async function scan(query: Query, legacyScheduledOnly = false) {
@@ -353,6 +360,7 @@ export const processAccountDeletionRequests = onSchedule('every 5 minutes', asyn
 });
 
 export async function scheduleCreatedRequest(event: DocumentSnapshot) {
+  if (!localRuntime()) return;
   if (!event.createTime || event.get('status') !== 'requested') return;
   const created = event.createTime;
   const ref = event.ref;

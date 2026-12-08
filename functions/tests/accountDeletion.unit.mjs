@@ -72,7 +72,16 @@ assert.equal(canClaimDeletion({ status: 'scheduled', scheduledFor: stamp(time) }
 // precondition sent to Storage independently of the emulator's implementation.
 let currentPhoto = '9007199254740993';
 let deletes = 0;
+// Exercise the same environment boundary as the real helper with a memory-only bucket.
+Object.assign(process.env, {
+  PAIRCHI_ENV: 'development',
+  GCLOUD_PROJECT: 'demo-langmate',
+  FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080',
+  FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099',
+  FIREBASE_STORAGE_EMULATOR_HOST: '127.0.0.1:9199',
+});
 const bucket = {
+  name: 'demo-langmate.appspot.com',
   async getFiles({ prefix }) {
     assert.equal(prefix, 'profilePhotos/test-user/');
     return [

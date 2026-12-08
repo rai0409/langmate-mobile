@@ -8,8 +8,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "serve": "npm run build && firebase emulators:start --only functions",
-    "deploy": "firebase deploy --only functions",
+    "serve": "npm run build && PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:start --project demo-langmate --only auth,firestore,storage,functions",
     "test:push:unit": "npm run build && node tests/push.unit.mjs",
     "test:account-deletion:unit": "npm run build && node tests/accountDeletion.unit.mjs"
   },

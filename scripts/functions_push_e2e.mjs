@@ -1,3 +1,4 @@
+import { localRuntime } from '../functions/lib/config/isolation.js';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { FakePushProvider } from '../functions/lib/push/fakeProvider.js';
@@ -8,6 +9,8 @@ const { applicationDefault, initializeApp } = requireFunctions('firebase-admin/a
 const { getFirestore } = requireFunctions('firebase-admin/firestore');
 
 if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error('FIRESTORE_EMULATOR_HOST is required');
+if (!localRuntime()) throw new Error('Synthetic data requires the isolated emulator suite.');
+
 initializeApp({ credential: applicationDefault(), projectId: 'demo-langmate' });
 const db = getFirestore();
 const recipient = 'functions-push-recipient';
