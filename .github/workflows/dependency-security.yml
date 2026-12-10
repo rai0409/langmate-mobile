@@ -1,0 +1,26 @@
+name: Dependency security
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    name: Dependency security
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.5"
+      - run: npm install --global npm@10.8.2 --registry=https://registry.npmjs.org --ignore-scripts --no-audit
+      - run: node --test scripts/dependency-security.test.mjs
+      - run: node scripts/dependency-security.mjs
