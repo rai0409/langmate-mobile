@@ -3,6 +3,7 @@ import {
   collection,
   doc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -14,6 +15,7 @@ import { REPORT_DETAILS_MAX } from '../config/inputLimits';
 import type { Block, Report, ReportReason } from '../types/domain';
 
 const BLOCKS = 'blocks';
+const BLOCK_WINDOW_LIMIT = 500;
 
 export function buildBlockId(blockerUid: string, blockedUid: string): string {
   return `${blockerUid}_${blockedUid}`;
@@ -38,11 +40,17 @@ export async function blockUser(blockerUid: string, blockedUid: string): Promise
 export async function listBlocksForUser(uid: string): Promise<Block[]> {
   const db = getConfiguredDb();
   const [outgoing, incoming] = await Promise.all([
-    getDocs(query(collection(db, BLOCKS), where('blockerUid', '==', uid))),
-    getDocs(query(collection(db, BLOCKS), where('blockedUid', '==', uid))),
+    getDocs(
+      query(collection(db, BLOCKS), where('blockerUid', '==', uid), limit(BLOCK_WINDOW_LIMIT + 1)),
+    ),
+    getDocs(
+      query(collection(db, BLOCKS), where('blockedUid', '==', uid), limit(BLOCK_WINDOW_LIMIT + 1)),
+    ),
   ]);
   const merged = new Map<string, Block>();
   for (const snapshot of [outgoing, incoming]) {
+    if (snapshot.size > BLOCK_WINDOW_LIMIT)
+      throw new Error('Block list exceeds the supported window.');
     for (const d of snapshot.docs) {
       merged.set(d.id, d.data() as Block);
     }
@@ -75,7 +83,8 @@ export function listenBlocksForUser(
 
   const subscribe = (field: 'blockerUid' | 'blockedUid', side: 'outgoing' | 'incoming') =>
     onSnapshot(
-      query(collection(db, BLOCKS), where(field, '==', uid)),
+      query(collection(db, BLOCKS), where(field, '==', uid), limit(BLOCK_WINDOW_LIMIT + 1)),
+      { includeMetadataChanges: true },
       (snapshot) => {
         for (const change of snapshot.docChanges()) {
           if (change.type === 'removed') {
@@ -84,10 +93,18 @@ export function listenBlocksForUser(
             docsById.set(change.doc.id, change.doc.data() as Block);
           }
         }
-        seen[side] = true;
+        seen[side] =
+          !snapshot.metadata.fromCache &&
+          !snapshot.metadata.hasPendingWrites &&
+          snapshot.size <= BLOCK_WINDOW_LIMIT;
+        if (!seen[side]) {
+          onError?.(new Error('Block list verification unavailable.'));
+          return;
+        }
         emit();
       },
       (error) => {
+        seen[side] = false;
         onError?.(error);
       },
     );

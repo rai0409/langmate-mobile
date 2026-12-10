@@ -1,6 +1,7 @@
 node_modules
 functions/node_modules
 dist
+/artifacts/
 functions/lib
 .expo
 coverage

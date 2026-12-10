@@ -62,6 +62,7 @@
     "test:storage-rules": "PAIRCHI_ENV=development GCLOUD_PROJECT=demo-pairchi-storage-rules firebase emulators:exec --only firestore,storage --project demo-pairchi-storage-rules \"node rules-tests/storage.test.mjs\"",
     "test:firebase-rules": "npm run test:rules && npm run test:storage-rules",
     "test:functions:unread": "npm --prefix functions run build && PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,functions,auth,storage --project demo-langmate \"node scripts/functions_unread_e2e.mjs\"",
+    "test:matching-pagination": "npm --prefix functions run build && PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage --project demo-langmate \"node scripts/matching_pagination_e2e.mjs\"",
     "test:functions:match": "npm --prefix functions run build && PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,functions,auth,storage --project demo-langmate \"node scripts/functions_match_creation_e2e.mjs\"",
     "test:functions:push": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,functions,auth,storage --project demo-langmate \"node scripts/functions_push_e2e.mjs\"",
     "test:account-deletion:unit": "npm --prefix functions run test:account-deletion:unit",

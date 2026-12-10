@@ -1,6 +1,6 @@
 import { accountsAvailable } from './accountAccess';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import {
   DELIVERY_PROVIDER_NOT_CONFIGURED,
   NOTIFICATION_TYPE_MESSAGE_RECEIVED,
@@ -60,6 +60,51 @@ export const incrementUnreadForMessage = onDocumentCreated(
 
       const recipientUid = recipientUids[0];
       if (!(await accountsAvailable(db, tx, senderUid, recipientUid))) return;
+      const stateRef = db.doc(`matches/${matchId}/memberStates/${recipientUid}`);
+      const [state, outgoing, incoming, current] = await tx.getAll(
+        stateRef,
+        db.doc(`blocks/${senderUid}_${recipientUid}`),
+        db.doc(`blocks/${recipientUid}_${senderUid}`),
+        messageSnapshot.ref,
+      );
+      if (
+        outgoing.exists ||
+        incoming.exists ||
+        !current.createTime?.isEqual(messageSnapshot.createTime)
+      )
+        return;
+      const readAt = state.get('lastReadAt');
+      const sentAt = current.get('sentAt');
+      const canonical = sentAt instanceof Timestamp;
+      const createdAt = canonical ? sentAt : current.createTime;
+      const observed = state.get('legacyObservedAt');
+      if (
+        !canonical &&
+        state.get('readPositionVersion') === 2 &&
+        observed instanceof Timestamp &&
+        createdAt &&
+        createdAt.valueOf() <= observed.valueOf()
+      )
+        return;
+      if (
+        state.get('readPositionVersion') === 2 &&
+        state.get('readCanonical') === true &&
+        !canonical
+      )
+        return;
+      if (
+        state.get('readPositionVersion') === 2 &&
+        (state.get('readCanonical') === true || !canonical) &&
+        readAt instanceof Timestamp &&
+        createdAt instanceof Timestamp &&
+        (createdAt.valueOf() < readAt.valueOf() ||
+          (createdAt.isEqual(readAt) &&
+            Buffer.compare(
+              Buffer.from(messageId),
+              Buffer.from(String(state.get('lastReadMessageId') ?? '')),
+            ) <= 0))
+      )
+        return;
       if (
         !(await createNotificationOutboxRecord(tx, {
           type: NOTIFICATION_TYPE_MESSAGE_RECEIVED,

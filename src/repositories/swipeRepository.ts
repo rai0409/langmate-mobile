@@ -1,4 +1,4 @@
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { getConfiguredDb } from './firestoreHelpers';
 import type { Swipe, SwipeAction } from '../types/domain';
 
@@ -20,7 +20,20 @@ export async function createSwipe(
     action,
     createdAt: serverTimestamp(),
   };
-  await setDoc(doc(db, SWIPES, buildSwipeId(fromUid, toUid)), swipe);
+  const ref = doc(db, SWIPES, buildSwipeId(fromUid, toUid));
+  await runTransaction(db, async (transaction) => {
+    const existing = await transaction.get(ref);
+    if (!existing.exists()) {
+      transaction.set(ref, swipe);
+      return;
+    }
+    const saved = existing.data();
+    if (saved.fromUid !== fromUid || saved.toUid !== toUid || saved.action !== action) {
+      throw new Error('A different decision has already been saved.');
+    }
+    // Recheck write authorization on retry, including blocks and account claims.
+    transaction.set(ref, saved);
+  });
 }
 
 export async function getSwipe(fromUid: string, toUid: string): Promise<Swipe | null> {

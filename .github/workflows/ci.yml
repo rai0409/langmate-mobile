@@ -56,6 +56,16 @@ jobs:
       - name: Prettier check
         run: npm run format:check
 
+      - name: Chat state transitions
+        run: |
+          node scripts/chat_state.test.mjs
+          node scripts/auth_send_session.test.mjs
+          node scripts/read_position_r1.test.mjs
+          node scripts/unread_window_r1.test.mjs
+
+      - name: Discovery state transitions
+        run: node scripts/discovery_state.test.mjs
+
       - name: Profile recovery tests
         run: npm run test:profile-recovery
 
@@ -165,6 +175,9 @@ jobs:
 
       - name: Server match creation Functions E2E
         run: npm run test:functions:match
+
+      - name: Matching and pagination fixtures
+        run: npm run test:matching-pagination
 
       - name: Account deletion and finalization Functions E2E
         run: npm run test:functions:account-deletion

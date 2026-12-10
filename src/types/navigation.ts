@@ -7,6 +7,7 @@ export type RootStackParamList = {
     profile: Profile;
     scoreResult: MatchScoreResult;
     isPreview?: boolean;
+    discoveryOwner?: string;
   };
   Chat: {
     matchId: string;

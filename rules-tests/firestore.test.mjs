@@ -19,6 +19,7 @@ import {
   deleteDoc,
   addDoc,
   increment,
+  serverTimestamp,
   collection,
   getDocs,
   writeBatch,
@@ -268,12 +269,38 @@ await check(
   'allow',
   getDoc(doc(aliceDb(), 'matches', `${ALICE}_${CAROL}`)),
 );
+for (const time of [new Date(1000), new Date('2099-01-01')]) {
+  await check(
+    'R1 legacy createdAt refused ' + time.toISOString(),
+    'deny',
+    addDoc(collection(aliceDb(), 'matches', M1, 'messages'), {
+      fromUid: ALICE,
+      text: 'fixture',
+      createdAt: time,
+    }),
+  );
+  await check(
+    'R1 message must use server time ' + time.toISOString(),
+    'deny',
+    addDoc(collection(aliceDb(), 'matches', M1, 'messages'), {
+      fromUid: ALICE,
+      text: 'fixture',
+      sentAt: time,
+    }),
+  );
+  await check(
+    'R1 summary must use server time ' + time.toISOString(),
+    'deny',
+    updateDoc(doc(aliceDb(), 'matches', M1), { lastSentAt: time, updatedAt: time }),
+  );
+}
 await check(
-  'member can update lastMessage/lastSentAt',
-  'allow',
+  'member cannot independently update lastMessage/lastSentAt',
+  'deny',
   updateDoc(doc(aliceDb(), 'matches', M1), {
     lastMessage: 'hi',
-    lastSentAt: new Date(),
+    lastSentAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   }),
 );
 await check(
@@ -287,7 +314,7 @@ await check(
   setDoc(doc(aliceDb(), 'matches', `${ALICE}_${CAROL}`), {
     matchId: `${ALICE}_${CAROL}`,
     memberUids: [ALICE, CAROL],
-    createdAt: new Date(),
+    createdAt: serverTimestamp(),
   }),
 );
 await check(
@@ -296,7 +323,7 @@ await check(
   setDoc(doc(carolDb(), 'matches', `${ALICE}_${BOB}_x`), {
     matchId: 'x',
     memberUids: [ALICE, BOB],
-    createdAt: new Date(),
+    createdAt: serverTimestamp(),
   }),
 );
 await check('client cannot delete a match', 'deny', deleteDoc(doc(aliceDb(), 'matches', M1)));
@@ -310,21 +337,21 @@ await seed(async (db) => {
   await setDoc(doc(db, 'matches', M1), {
     matchId: M1,
     memberUids: [ALICE, BOB],
-    createdAt: new Date(),
+    createdAt: serverTimestamp(),
   });
   await setDoc(doc(db, 'matches', M1, 'messages', 'seed1'), {
     fromUid: ALICE,
     text: 'seeded',
-    createdAt: new Date(),
+    sentAt: serverTimestamp(),
   });
 });
 await check(
-  'member can create message with fromUid == auth.uid',
-  'allow',
+  'member cannot independently create message with fromUid == auth.uid',
+  'deny',
   addDoc(collection(aliceDb(), 'matches', M1, 'messages'), {
     fromUid: ALICE,
     text: 'hello',
-    createdAt: new Date(),
+    sentAt: serverTimestamp(),
   }),
 );
 await check(
@@ -333,7 +360,7 @@ await check(
   addDoc(collection(aliceDb(), 'matches', M1, 'messages'), {
     fromUid: BOB,
     text: 'spoof',
-    createdAt: new Date(),
+    sentAt: serverTimestamp(),
   }),
 );
 await check(
@@ -342,37 +369,26 @@ await check(
   addDoc(collection(aliceDb(), 'matches', M1, 'messages'), {
     fromUid: ALICE,
     text: '',
-    createdAt: new Date(),
+    sentAt: serverTimestamp(),
   }),
 );
-await check(
-  'message allows 2000 characters',
-  'allow',
-  addDoc(collection(aliceDb(), 'matches', M1, 'messages'), {
-    fromUid: ALICE,
-    text: 'a'.repeat(2000),
-    createdAt: new Date(),
-  }),
-);
-await check(
-  'message rejects more than 2000 characters',
-  'deny',
-  addDoc(collection(aliceDb(), 'matches', M1, 'messages'), {
-    fromUid: ALICE,
-    text: 'a'.repeat(2001),
-    createdAt: new Date(),
-  }),
-);
-await check(
-  'message rejects unknown fields',
-  'deny',
-  addDoc(collection(aliceDb(), 'matches', M1, 'messages'), {
-    fromUid: ALICE,
-    text: 'hello',
-    createdAt: new Date(),
-    unexpected: true,
-  }),
-);
+for (const [label, body, expected] of [
+  ['message allows 2000 characters', { text: 'a'.repeat(2000) }, 'allow'],
+  ['message rejects more than 2000 characters', { text: 'a'.repeat(2001) }, 'deny'],
+  ['message rejects unknown fields', { text: 'hello', unexpected: true }, 'deny'],
+]) {
+  const db = aliceDb();
+  const message = doc(collection(db, 'matches', M1, 'messages'));
+  const batch = writeBatch(db);
+  batch.set(message, { fromUid: ALICE, sentAt: serverTimestamp(), ...body });
+  batch.update(doc(db, 'matches', M1), {
+    lastMessageId: message.id,
+    lastMessage: body.text,
+    lastSentAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  await check(label, expected, batch.commit());
+}
 await check(
   'member can read messages',
   'allow',
@@ -386,34 +402,61 @@ await check(
 {
   const db = aliceDb();
   const batch = writeBatch(db);
-  batch.set(doc(collection(db, 'matches', M1, 'messages')), {
+  const newMessage = doc(collection(db, 'matches', M1, 'messages'));
+  batch.set(newMessage, {
     fromUid: ALICE,
     text: 'batched hello',
-    createdAt: new Date(),
+    sentAt: serverTimestamp(),
   });
   batch.set(
     doc(db, 'matches', M1),
     {
       lastMessage: 'batched hello',
-      lastSentAt: new Date(),
+      lastMessageId: newMessage.id,
+      lastSentAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     },
     { merge: true },
   );
   await check('member can batch message and match preview', 'allow', batch.commit());
 }
+for (const fault of ['id', 'text', 'sender', 'time', 'two messages']) {
+  const db = aliceDb();
+  const batch = writeBatch(db);
+  const messages = collection(db, 'matches', M1, 'messages');
+  const message = doc(messages);
+  const body = {
+    fromUid: fault === 'sender' ? BOB : ALICE,
+    text: 'test',
+    sentAt: serverTimestamp(),
+  };
+  batch.set(message, body);
+  if (fault === 'two messages') batch.set(doc(messages), body);
+  batch.update(doc(db, 'matches', M1), {
+    lastMessageId: fault === 'id' ? 'different' : message.id,
+    lastMessage: fault === 'text' ? 'different' : body.text,
+    lastSentAt: fault === 'time' ? new Date(0) : serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  await check('R2 atomic summary rejects ' + fault, 'deny', batch.commit());
+}
+
 {
   const db = aliceDb();
   const batch = writeBatch(db);
-  batch.set(doc(collection(db, 'matches', M1, 'messages')), {
+  const newMessage = doc(collection(db, 'matches', M1, 'messages'));
+  batch.set(newMessage, {
     fromUid: ALICE,
     text: 'batched hello',
-    createdAt: new Date(),
+    sentAt: serverTimestamp(),
   });
   batch.set(
     doc(db, 'matches', M1),
     {
       lastMessage: 'batched hello',
-      lastSentAt: new Date(),
+      lastMessageId: newMessage.id,
+      lastSentAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     },
     { merge: true },
   );
@@ -441,7 +484,7 @@ await seed(async (db) => {
   await setDoc(doc(db, 'matches', M1), {
     matchId: M1,
     memberUids: [ALICE, BOB],
-    createdAt: new Date(),
+    createdAt: serverTimestamp(),
   });
 });
 await check(
@@ -451,29 +494,33 @@ await check(
     fromUid: ALICE,
     toUid: BOB,
     action: 'connect',
-    createdAt: new Date(),
+    createdAt: serverTimestamp(),
   }),
 );
 await check(
-  'unblocked recipient can create message',
-  'allow',
+  'unblocked recipient cannot independently create message',
+  'deny',
   addDoc(collection(bobDb(), 'matches', M1, 'messages'), {
     fromUid: BOB,
     text: 'hello from bob',
-    createdAt: new Date(),
+    sentAt: serverTimestamp(),
   }),
 );
 await check(
-  'unblocked recipient can update match summary',
-  'allow',
-  updateDoc(doc(bobDb(), 'matches', M1), { lastMessage: 'hello from bob', lastSentAt: new Date() }),
+  'unblocked recipient cannot independently update match summary',
+  'deny',
+  updateDoc(doc(bobDb(), 'matches', M1), {
+    lastMessage: 'hello from bob',
+    lastSentAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }),
 );
 
 await seed(async (db) => {
   await setDoc(doc(db, 'blocks', `${ALICE}_${BOB}`), {
     blockerUid: ALICE,
     blockedUid: BOB,
-    createdAt: new Date(),
+    createdAt: serverTimestamp(),
   });
 });
 for (const [name, db, fromUid, toUid] of [
@@ -487,7 +534,7 @@ for (const [name, db, fromUid, toUid] of [
       fromUid,
       toUid,
       action: 'connect',
-      createdAt: new Date(),
+      createdAt: serverTimestamp(),
     }),
   );
   await check(
@@ -496,23 +543,32 @@ for (const [name, db, fromUid, toUid] of [
     addDoc(collection(db, 'matches', M1, 'messages'), {
       fromUid,
       text: 'blocked message',
-      createdAt: new Date(),
+      sentAt: serverTimestamp(),
     }),
   );
   await check(
     `A-to-B block denies ${name} match summary`,
     'deny',
-    updateDoc(doc(db, 'matches', M1), { lastMessage: 'blocked', lastSentAt: new Date() }),
+    updateDoc(doc(db, 'matches', M1), {
+      lastMessage: 'blocked',
+      lastSentAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
   );
 }
 {
   const db = aliceDb();
   const messageRef = doc(collection(db, 'matches', M1, 'messages'));
   const batch = writeBatch(db);
-  batch.set(messageRef, { fromUid: ALICE, text: 'blocked batch', createdAt: new Date() });
+  batch.set(messageRef, { fromUid: ALICE, text: 'blocked batch', sentAt: serverTimestamp() });
   batch.set(
     doc(db, 'matches', M1),
-    { lastMessage: 'blocked batch', lastSentAt: new Date() },
+    {
+      lastMessage: 'blocked batch',
+      lastMessageId: messageRef.id,
+      lastSentAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    },
     { merge: true },
   );
   await check('A-to-B block denies message and summary batch', 'deny', batch.commit());
@@ -531,7 +587,7 @@ await check(
     fromUid: ALICE,
     toUid: CAROL,
     action: 'skip',
-    createdAt: new Date(),
+    createdAt: serverTimestamp(),
   }),
 );
 await check(
@@ -550,12 +606,12 @@ await seed(async (db) => {
   await setDoc(doc(db, 'matches', M1), {
     matchId: M1,
     memberUids: [ALICE, BOB],
-    createdAt: new Date(),
+    createdAt: serverTimestamp(),
   });
   await setDoc(doc(db, 'blocks', `${BOB}_${ALICE}`), {
     blockerUid: BOB,
     blockedUid: ALICE,
-    createdAt: new Date(),
+    createdAt: serverTimestamp(),
   });
 });
 for (const [name, db, fromUid, toUid] of [
@@ -569,7 +625,7 @@ for (const [name, db, fromUid, toUid] of [
       fromUid,
       toUid,
       action: 'connect',
-      createdAt: new Date(),
+      createdAt: serverTimestamp(),
     }),
   );
   await check(
@@ -578,13 +634,17 @@ for (const [name, db, fromUid, toUid] of [
     addDoc(collection(db, 'matches', M1, 'messages'), {
       fromUid,
       text: 'blocked reverse message',
-      createdAt: new Date(),
+      sentAt: serverTimestamp(),
     }),
   );
   await check(
     `B-to-A block denies ${name} match summary`,
     'deny',
-    updateDoc(doc(db, 'matches', M1), { lastMessage: 'blocked reverse', lastSentAt: new Date() }),
+    updateDoc(doc(db, 'matches', M1), {
+      lastMessage: 'blocked reverse',
+      lastSentAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
   );
 }
 
@@ -620,8 +680,8 @@ await check(
   getDoc(doc(carolDb(), 'matches', M1, 'memberStates', BOB)),
 );
 await check(
-  'member can mark own match read',
-  'allow',
+  'member cannot directly mark own match read',
+  'deny',
   setDoc(
     doc(bobDb(), 'matches', M1, 'memberStates', BOB),
     {
@@ -633,8 +693,8 @@ await check(
   ),
 );
 await check(
-  'member can create own memberState',
-  'allow',
+  'member cannot initialize server-managed unread',
+  'deny',
   setDoc(
     doc(aliceDb(), 'matches', M1, 'memberStates', ALICE),
     {
@@ -644,6 +704,31 @@ await check(
     },
     { merge: true },
   ),
+);
+await check(
+  'R1 owner creates mute setting',
+  'allow',
+  setDoc(doc(aliceDb(), 'matches', M1, 'memberStates', ALICE), { muted: true }),
+);
+await seed((db) =>
+  setDoc(doc(db, 'matches', M1, 'memberStates', BOB), {
+    readPositionVersion: 2,
+    lastReadMessageId: 'm',
+    unreadCount: 0,
+  }),
+);
+await check(
+  'R1 migrated state rejects old read',
+  'deny',
+  updateDoc(doc(bobDb(), 'matches', M1, 'memberStates', BOB), {
+    lastReadAt: new Date(),
+    unreadCount: 0,
+  }),
+);
+await check(
+  'R1 migrated state accepts mute only',
+  'allow',
+  updateDoc(doc(bobDb(), 'matches', M1, 'memberStates', BOB), { muted: true }),
 );
 await check(
   'sender match member cannot write recipient unread',
@@ -1242,20 +1327,35 @@ for (const [label, allow] of [
     await check(
       label + ' ' + action,
       allow,
-      setDoc(doc(session, 'swipes', 'alice_bob'), {
+      setDoc(doc(session, 'swipes', 'alice_' + action + '-target'), {
         fromUid: ALICE,
-        toUid: BOB,
+        toUid: action + '-target',
         createdAt: new Date(),
         action,
       }),
     );
+  await check(
+    label + ' cannot replace skip with connect',
+    'deny',
+    setDoc(doc(session, 'swipes', 'alice_skip-target'), {
+      fromUid: ALICE,
+      toUid: 'skip-target',
+      action: 'connect',
+      createdAt: new Date(),
+    }),
+  );
   const batch = writeBatch(session);
   batch.set(doc(session, 'matches', 'pair', 'messages', 'one'), {
     fromUid: ALICE,
     text: 'hello',
-    createdAt: new Date(),
+    sentAt: serverTimestamp(),
   });
-  batch.update(doc(session, 'matches', 'pair'), { lastMessage: 'hello' });
+  batch.update(doc(session, 'matches', 'pair'), {
+    lastMessageId: 'one',
+    lastMessage: 'hello',
+    lastSentAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
   await check(label + ' chat batch', allow, batch.commit());
   await check(
     label + ' token registration',

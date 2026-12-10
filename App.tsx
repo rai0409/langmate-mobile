@@ -42,7 +42,7 @@ function MainTabs() {
 }
 
 function MainTabsContent() {
-  const { totalUnreadCount } = useUnreadCounts();
+  const { recentUnreadCount } = useUnreadCounts();
 
   return (
     <Tabs.Navigator
@@ -63,8 +63,9 @@ function MainTabsContent() {
         name="Matches"
         component={MatchesScreen}
         options={{
-          tabBarBadge:
-            totalUnreadCount > 0 ? (totalUnreadCount > 99 ? '99+' : totalUnreadCount) : undefined,
+          tabBarBadge: recentUnreadCount > 0 ? '•' : undefined,
+          tabBarAccessibilityLabel:
+            recentUnreadCount > 0 ? 'Matches, unread in recent 50 matches' : 'Matches',
         }}
       />
       <Tabs.Screen name="Profile" component={ProfileScreen} />

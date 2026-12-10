@@ -22,3 +22,5 @@ export * from './moderation';
 export { requestAccountDeletion, cancelAccountDeletion } from './accountDeletionLifecycle';
 
 export { observeDeletionOutcome } from './accountDeletionFinalization';
+export { discoverPage } from './discovery';
+export { acknowledgeChat } from './readPosition';
