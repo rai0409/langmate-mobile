@@ -1,3 +1,5 @@
+import { getFunctions, httpsCallable } from 'firebase/functions';
+import { requireAuth } from '../firebase/config';
 import { doc, increment, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import type { MatchMemberState } from '../types/domain';
 import { getConfiguredDb } from './firestoreHelpers';
@@ -22,16 +24,11 @@ export async function incrementUnreadForRecipient(
   );
 }
 
-export async function markMatchRead(matchId: string, uid: string): Promise<void> {
-  await setDoc(
-    memberStateDocRef(matchId, uid),
-    {
-      unreadCount: 0,
-      lastReadAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true },
-  );
+export async function markMatchRead(matchId: string, messageId: string) {
+  await httpsCallable(
+    getFunctions(requireAuth().app, 'asia-northeast1'),
+    'acknowledgeChat',
+  )({ matchId, messageId });
 }
 
 export function listenMemberState(
@@ -42,7 +39,12 @@ export function listenMemberState(
 ): () => void {
   return onSnapshot(
     memberStateDocRef(matchId, uid),
+    { includeMetadataChanges: true },
     (snapshot) => {
+      if (snapshot.metadata.hasPendingWrites || snapshot.metadata.fromCache) {
+        onError?.(new Error('Waiting for confirmed member state.'));
+        return;
+      }
       const data = snapshot.exists() ? (snapshot.data() as Partial<MatchMemberState>) : {};
       callback({
         unreadCount: typeof data.unreadCount === 'number' ? data.unreadCount : 0,

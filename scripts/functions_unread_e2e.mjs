@@ -114,7 +114,7 @@ try {
   await db.doc(`matches/${matchId}/messages/${messageId}`).set({
     fromUid: senderUid,
     text: 'hello from functions unread E2E',
-    createdAt: FieldValue.serverTimestamp(),
+    sentAt: FieldValue.serverTimestamp(),
   });
 
   console.log('functions unread E2E: waiting for trigger effects');

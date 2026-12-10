@@ -64,6 +64,10 @@ service cloud.firestore {
       return !exists(path) || safeIntake(get(path).data, uid);
     }
 
+    function validTarget(uid) {
+      return uid is string && uid.size() > 0 && uid.size() <= 128 && !uid.matches('.*/.*') && !(uid in ['mock-current-user','mock-haruka','mock-oliver','mock-jiwoo','mock-lucia','mock-camille']);
+    }
+
     function activeAccount() {
       return request.auth != null && canUseAccount(request.auth.uid);
     }
@@ -170,10 +174,11 @@ service cloud.firestore {
     match /swipes/{swipeId} {
       // Only the swiping user writes; fromUid cannot be spoofed; the doc id
       // must equal fromUid_toUid; action is constrained to the app's values.
-      allow create, update: if activeAccount()
+      function validSwipe() {
+        return activeAccount()
         && request.resource.data.keys().hasOnly(['fromUid', 'toUid', 'action', 'createdAt'])
         && request.resource.data.fromUid == request.auth.uid
-        && request.resource.data.toUid is string
+        && validTarget(request.resource.data.toUid)
         && canUseAccount(request.resource.data.toUid)
         && request.resource.data.toUid != request.auth.uid
         && request.resource.data.action in ['connect', 'skip']
@@ -182,6 +187,9 @@ service cloud.firestore {
         // Skip remains available after a block; Connect does not.
         && (request.resource.data.action != 'connect'
           || !isBlockedBetween(request.resource.data.fromUid, request.resource.data.toUid));
+      }
+      allow create: if validSwipe();
+      allow update: if validSwipe() && request.resource.data == resource.data;
       // The mutual-connect check reads the incoming swipe via get(); that doc
       // may not exist yet, so allow a get on a non-existent swipe (returns
       // "not found", leaks nothing). For an existing swipe, only the two
@@ -212,10 +220,20 @@ service cloud.firestore {
       allow create: if false;
       // Members may update only the chat-summary fields; membership is
       // immutable from the client (memberUids can never be in the diff).
+      function summarizesNewMessage(id) {
+        let path = /databases/$(database)/documents/matches/$(matchId)/messages/$(id);
+        let message = getAfter(path).data;
+        return !exists(path) && message.fromUid == request.auth.uid
+          && message.text == request.resource.data.lastMessage;
+      }
       allow update: if isMember(resource.data.memberUids)
         && !matchIsBlocked(resource.data.memberUids)
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['lastMessage', 'lastSentAt', 'updatedAt']);
+        && (request.resource.data == resource.data ||
+          (request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['lastMessage', 'lastMessageId', 'lastSentAt', 'updatedAt'])
+           && request.resource.data.lastSentAt == request.time && request.resource.data.updatedAt == request.time
+           && request.resource.data.lastMessageId is string && !request.resource.data.lastMessageId.matches('.*/.*')
+           && summarizesNewMessage(request.resource.data.lastMessageId)));
       allow delete: if false;
 
       // --------------------------------------------------------
@@ -226,17 +244,25 @@ service cloud.firestore {
       }
 
       match /messages/{messageId} {
+        function hasMatchingSummary() {
+          let path = /databases/$(database)/documents/matches/$(matchId);
+          let after = getAfter(path).data;
+          return after != get(path).data
+            && after.lastMessageId == messageId
+            && after.lastMessage == request.resource.data.text
+            && after.lastSentAt == request.time && after.updatedAt == request.time;
+        }
         // Members only.
         allow read: if isMember(matchMembers());
         // Members create their own messages with non-empty text.
         allow create: if isMember(matchMembers())
           && !matchIsBlocked(matchMembers())
-          && request.resource.data.keys().hasOnly(['fromUid', 'text', 'createdAt'])
+          && request.resource.data.keys().hasOnly(['fromUid', 'text', 'sentAt'])
           && request.resource.data.fromUid == request.auth.uid
           && request.resource.data.text is string
           && request.resource.data.text.size() > 0
           && request.resource.data.text.size() <= 2000
-          && request.resource.data.createdAt is timestamp;
+          && request.resource.data.sentAt == request.time && hasMatchingSummary();
         allow update, delete: if false;
       }
 
@@ -244,40 +270,14 @@ service cloud.firestore {
       // matches/{matchId}/memberStates/{uid}
       // --------------------------------------------------------
       match /memberStates/{uid} {
-        function validMemberStateKeys() {
-          return request.resource.data.keys().hasOnly([
-            'unreadCount',
-            'lastReadAt',
-            'muted',
-            'updatedAt'
-          ]);
+        function ownMuteSetting() {
+          return activeAccount() && request.auth.uid == uid && uid in matchMembers()
+            && request.resource.data.muted is bool;
         }
-
-        function validMemberStateValues() {
-          return (!('unreadCount' in request.resource.data)
-              || (request.resource.data.unreadCount is int
-                  && request.resource.data.unreadCount >= 0))
-            && (!('muted' in request.resource.data)
-              || request.resource.data.muted is bool);
-        }
-
-        function ownMemberStateWrite() {
-          return request.auth.uid == uid
-            && validMemberStateKeys()
-            && validMemberStateValues();
-        }
-
-        allow read: if activeAccount()
-          && request.auth.uid == uid
-          && uid in matchMembers();
-        // Clients may only write their own member state. Recipient unread
-        // increments are server-authority work handled by Functions/Admin SDK.
-        allow create: if activeAccount()
-          && uid in matchMembers()
-          && ownMemberStateWrite();
-        allow update: if activeAccount()
-          && uid in matchMembers()
-          && ownMemberStateWrite();
+        allow read: if activeAccount() && request.auth.uid == uid && uid in matchMembers() && !matchIsBlocked(matchMembers());
+        allow create: if ownMuteSetting() && request.resource.data.keys().hasOnly(['muted']);
+        allow update: if ownMuteSetting()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['muted']);
         allow delete: if false;
       }
     }
@@ -327,7 +327,7 @@ service cloud.firestore {
           'reporterUid', 'reportedUid', 'reason', 'details', 'createdAt'
         ])
         && request.resource.data.reporterUid == request.auth.uid
-        && request.resource.data.reportedUid is string
+        && validTarget(request.resource.data.reportedUid)
         && request.resource.data.reportedUid != request.auth.uid
         && request.resource.data.reason in [
           'spam', 'harassment', 'inappropriate_content', 'fake_profile', 'other'

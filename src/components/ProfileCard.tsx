@@ -17,6 +17,7 @@ interface ProfileCardProps {
   profile: Profile;
   scoreResult: MatchScoreResult;
   previewLabel?: string;
+  pending?: boolean;
   onConnect: () => void;
   onSkip: () => void;
   onViewProfile: () => void;
@@ -26,6 +27,7 @@ export function ProfileCard({
   profile,
   scoreResult,
   previewLabel,
+  pending,
   onConnect,
   onSkip,
   onViewProfile,
@@ -96,10 +98,15 @@ export function ProfileCard({
 
       <View style={styles.actions}>
         <View style={styles.actionButton}>
-          <AppButton title="Skip" onPress={onSkip} variant="secondary" />
+          <AppButton title="Skip" disabled={pending} onPress={onSkip} variant="secondary" />
         </View>
         <View style={styles.actionButton}>
-          <AppButton title="Connect" onPress={onConnect} variant="primary" />
+          <AppButton
+            title={pending ? 'Saving…' : 'Connect'}
+            disabled={pending}
+            onPress={onConnect}
+            variant="primary"
+          />
         </View>
       </View>
       <AppButton title="View Profile" onPress={onViewProfile} variant="ghost" />

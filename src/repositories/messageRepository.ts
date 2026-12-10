@@ -1,20 +1,22 @@
 import {
   collection,
   doc,
-  getDoc,
+  getDocsFromServer,
+  documentId,
+  endBefore,
+  Timestamp,
   increment,
   limitToLast,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
-  writeBatch,
+  runTransaction,
 } from 'firebase/firestore';
 import { USE_SERVER_UNREAD_AUTHORITY } from '../config/unreadAuthority';
 import { MESSAGE_TEXT_MAX } from '../config/inputLimits';
 import { getConfiguredDb } from './firestoreHelpers';
 import { memberStateDocRef } from './memberStateRepository';
-import { isBlockedBetween } from './safetyRepository';
 import type { ChatMessage, Match } from '../types/domain';
 
 function messagesCollection(matchId: string) {
@@ -30,31 +32,82 @@ export const MESSAGES_QUERY_LIMIT = 100;
  */
 export function listenMessages(
   matchId: string,
-  callback: (messages: ChatMessage[]) => void,
+  callback: (messages: ChatMessage[], cached: boolean) => void,
   onError?: (error: Error) => void,
   limitCount: number = MESSAGES_QUERY_LIMIT,
 ): () => void {
-  return onSnapshot(
-    query(messagesCollection(matchId), orderBy('createdAt', 'asc'), limitToLast(limitCount)),
-    (snapshot) => {
-      callback(
-        snapshot.docs.map((d) => ({
-          ...(d.data() as ChatMessage),
-          id: d.id,
-        })),
-      );
-    },
-    (error) => {
-      onError?.(error);
-    },
+  const pages = new Map<string, { rows: ChatMessage[]; cached: boolean }>();
+  let failed = false;
+  const stops = (['createdAt', 'sentAt'] as const).map((field) =>
+    onSnapshot(
+      query(
+        messagesCollection(matchId),
+        orderBy(field),
+        orderBy(documentId()),
+        limitToLast(limitCount),
+      ),
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        if (failed) return;
+        pages.set(field, {
+          rows: snapshot.docs.map(
+            (d) => ({ ...d.data(), id: d.id, createdAt: d.get(field) }) as ChatMessage,
+          ),
+          cached: snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites,
+        });
+        const legacy = pages.get('createdAt'),
+          current = pages.get('sentAt');
+        if (legacy && current)
+          callback(
+            [...legacy.rows, ...current.rows].slice(-limitCount),
+            legacy.cached || current.cached,
+          );
+      },
+      (error) => {
+        failed = true;
+        onError?.(error);
+      },
+    ),
   );
+  return () => stops.forEach((stop) => stop());
+}
+
+export async function olderMessages(matchId: string, oldest: ChatMessage): Promise<ChatMessage[]> {
+  if (!oldest.id || !(oldest.createdAt instanceof Timestamp))
+    throw new Error('History position unavailable.');
+  const field = oldest.sentAt ? 'sentAt' : 'createdAt';
+  const load = async (key: string, size: number, before: boolean) => {
+    const snap = await getDocsFromServer(
+      query(
+        messagesCollection(matchId),
+        orderBy(key),
+        orderBy(documentId()),
+        ...(before ? [endBefore(oldest.createdAt, oldest.id)] : []),
+        limitToLast(size),
+      ),
+    );
+    return snap.docs.map((d) => ({ ...d.data(), id: d.id, createdAt: d.get(key) }) as ChatMessage);
+  };
+  const rows = await load(field, MESSAGES_QUERY_LIMIT, true);
+  if (field === 'sentAt' && rows.length < MESSAGES_QUERY_LIMIT)
+    return [...(await load('createdAt', MESSAGES_QUERY_LIMIT - rows.length, false)), ...rows];
+  return rows;
 }
 
 /**
  * fromUid must be the real authenticated uid passed in by the caller.
  * Never a hardcoded placeholder.
  */
-export async function sendMessage(matchId: string, fromUid: string, text: string): Promise<void> {
+export function allocateMessageId(matchId: string): string {
+  return doc(messagesCollection(matchId)).id;
+}
+
+export async function sendMessage(
+  matchId: string,
+  fromUid: string,
+  text: string,
+  messageId = allocateMessageId(matchId),
+): Promise<void> {
   const trimmed = text.trim();
   if (!trimmed) {
     throw new Error('Message text is empty. Write something before sending.');
@@ -63,42 +116,62 @@ export async function sendMessage(matchId: string, fromUid: string, text: string
     throw new Error(`Message text must be ${MESSAGE_TEXT_MAX} characters or fewer.`);
   }
   const db = getConfiguredDb();
-  const matchSnapshot = await getDoc(doc(db, 'matches', matchId));
-  if (!matchSnapshot.exists()) {
-    throw new Error('This chat is no longer available.');
-  }
-  const match = { ...(matchSnapshot.data() as Match), matchId };
-  if (!match.memberUids.includes(fromUid)) {
-    throw new Error('You are not a member of this chat.');
-  }
-  const otherUid = match.memberUids.find((uid) => uid !== fromUid);
-  if (!otherUid) {
-    throw new Error('This chat does not have another participant.');
-  }
-  if (await isBlockedBetween(fromUid, otherUid)) {
-    throw new Error('Messaging is disabled because one of you has blocked the other.');
-  }
+  const matchRef = doc(db, 'matches', matchId);
   const message: ChatMessage = {
     fromUid,
     text: trimmed,
-    createdAt: serverTimestamp(),
+    sentAt: serverTimestamp(),
   };
-  const batch = writeBatch(db);
-  batch.set(doc(messagesCollection(matchId)), message);
-  batch.set(
-    doc(db, 'matches', matchId),
-    { lastMessage: trimmed, lastSentAt: serverTimestamp() },
-    { merge: true },
-  );
-  if (USE_SERVER_UNREAD_AUTHORITY) {
-    // Server-authority unread counting is handled by Firebase Functions.
-  } else {
-    // Local fallback for environments without deployed Functions.
-    batch.set(
-      memberStateDocRef(matchId, otherUid),
-      { unreadCount: increment(1), updatedAt: serverTimestamp() },
-      { merge: true },
-    );
+  const messageRef = doc(messagesCollection(matchId), messageId);
+  const commit = (confirmOnly: boolean) =>
+    runTransaction(db, async (tx) => {
+      const [matchSnapshot, prior] = await Promise.all([tx.get(matchRef), tx.get(messageRef)]);
+      const match = matchSnapshot.data() as Match | undefined;
+      const otherUid = match?.memberUids.find((uid) => uid !== fromUid);
+      if (!match || !match.memberUids.includes(fromUid) || !otherUid)
+        throw Object.assign(new Error('Chat unavailable.'), { code: 'permission-denied' });
+      if (prior.exists()) {
+        if (prior.get('fromUid') !== fromUid || prior.get('text') !== trimmed) {
+          throw Object.assign(new Error('This message ID already belongs to a different send.'), {
+            code: 'already-exists',
+          });
+        }
+        // An identical summary write revalidates both account and block guards at commit.
+        tx.set(matchRef, matchSnapshot.data()!);
+        return;
+      }
+      if (confirmOnly) throw new Error('No committed send to confirm.');
+      tx.set(messageRef, message);
+      tx.set(
+        doc(db, 'matches', matchId),
+        {
+          lastMessage: trimmed,
+          lastMessageId: messageId,
+          lastSentAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      if (!USE_SERVER_UNREAD_AUTHORITY) {
+        tx.set(
+          memberStateDocRef(matchId, otherUid),
+          {
+            unreadCount: increment(1),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true },
+        );
+      }
+    });
+  try {
+    await commit(false);
+  } catch (original) {
+    // A concurrent transaction can win before Rules evaluate this creation.
+    // Confirm only an existing identical send under the same authorization.
+    try {
+      await commit(true);
+    } catch {
+      throw original;
+    }
   }
-  await batch.commit();
 }

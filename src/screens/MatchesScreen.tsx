@@ -1,14 +1,21 @@
-import { useNavigation } from '@react-navigation/native';
+import { compareFirestoreIds } from '../utils/firestoreOrder';
+import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppButton } from '../components/AppButton';
 import { EmptyState } from '../components/EmptyState';
 import { LoadingScreen } from '../components/LoadingScreen';
 import { ProfileAvatar } from '../components/ProfileAvatar';
 import { useAuth } from '../context/AuthContext';
 import { useCurrentProfile } from '../context/ProfileContext';
 import { hasFirebaseConfig } from '../firebase/config';
-import { listenMatchesForUser } from '../repositories/matchRepository';
+import {
+  listenMatchesForUser,
+  matchHistoryPage,
+  matchActivity,
+  type MatchHistoryCursor,
+} from '../repositories/matchRepository';
 import { listenMemberState } from '../repositories/memberStateRepository';
 import { getProfile } from '../repositories/profileRepository';
 import {
@@ -38,6 +45,11 @@ interface MatchRow {
 }
 
 export function MatchesScreen() {
+  const { currentUser } = useAuth();
+  const focused = useIsFocused();
+  return currentUser && focused ? <MatchSession key={currentUser.uid} /> : null;
+}
+function MatchSession() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { currentUser } = useAuth();
   const { profile: currentProfile } = useCurrentProfile();
@@ -48,57 +60,103 @@ export function MatchesScreen() {
   const [blockStatus, setBlockStatus] = useState<BlockStatus>('loading');
   const [blockOwnerUid, setBlockOwnerUid] = useState<string | null>(null);
   const [blockRetry, setBlockRetry] = useState(0);
+  const [visibleIds, setVisibleIds] = useState<string[]>([]);
+  const visibleChanged = useRef(({ viewableItems }: { viewableItems: { item: MatchRow }[] }) => {
+    setVisibleIds(viewableItems.map(({ item }) => item.match.matchId));
+  }).current;
   const [unreadByMatch, setUnreadByMatch] = useState<Record<string, number>>({});
 
+  const [hasMore, setHasMore] = useState(false);
+  const [paging, setPaging] = useState(false);
+  const loadPage = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
-    if (!currentUser || !hasFirebaseConfig()) {
+    if (!currentUser || !hasFirebaseConfig()) return;
+    let active = true;
+    let generation = 0;
+    let busy = false;
+    let after: MatchHistoryCursor | null = null;
+    const data = new Map<string, MatchRow>();
+    const profiles = new Map<string, Promise<Profile | null>>();
+    let liveIds = new Set<string>();
+    const merge = async (matches: Match[], version: number, live = false) => {
+      for (const match of matches) {
+        if (!live && liveIds.has(match.matchId)) continue;
+        const partnerUid = match.memberUids.find((uid) => uid !== currentUser.uid);
+        if (!partnerUid) continue;
+        if (!profiles.has(partnerUid))
+          profiles.set(
+            partnerUid,
+            getProfile(partnerUid).catch(() => null),
+          );
+        const partnerProfile = (await profiles.get(partnerUid)) ?? null;
+        if (!active || version !== generation) return;
+        const saved = data.get(match.matchId);
+        if (saved && matchActivity(saved.match) > matchActivity(match)) continue;
+        data.set(match.matchId, {
+          match,
+          partnerUid,
+          partnerProfile,
+          partnerName: partnerProfile?.displayName ?? 'Partner',
+        });
+      }
+      if (active)
+        setRows(
+          [...data.values()].sort(
+            (a, b) =>
+              matchActivity(b.match).localeCompare(matchActivity(a.match)) ||
+              compareFirestoreIds(b.match.matchId, a.match.matchId),
+          ),
+        );
+    };
+    const fail = (error: Error) => {
+      if (!active) return;
+      active = false;
+      logDevError('MatchesScreen.load', error);
       setRows([]);
+      setHasMore(false);
+      setWarning('Could not load matches.');
       setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    const profileCache = new Map<string, Profile | null>();
+    };
+    const page = async () => {
+      const version = generation;
+      if (busy || !active) return;
+      busy = true;
+      setPaging(true);
+      try {
+        const result = await matchHistoryPage(currentUser.uid, after);
+        if (!active || version !== generation) return;
+        await merge(result.matches, version);
+        if (!active || version !== generation) return;
+        after = result.cursor;
+        setHasMore(Boolean(after));
+        setLoading(false);
+      } catch (error) {
+        if (version === generation) fail(error as Error);
+      } finally {
+        if (version === generation) {
+          busy = false;
+          if (active) setPaging(false);
+        }
+      }
+    };
+    loadPage.current = page;
     const unsubscribe = listenMatchesForUser(
       currentUser.uid,
       (matches) => {
-        (async () => {
-          const next = await Promise.all(
-            matches.map(async (match) => {
-              const partnerUid = match.memberUids.find((uid) => uid !== currentUser.uid) ?? '';
-              let partnerProfile = profileCache.get(partnerUid);
-              if (partnerProfile === undefined && partnerUid) {
-                try {
-                  partnerProfile = await getProfile(partnerUid);
-                } catch (e) {
-                  logDevError('MatchesScreen.partnerProfile', e);
-                  partnerProfile = null;
-                }
-                profileCache.set(partnerUid, partnerProfile);
-              }
-              return {
-                match,
-                partnerUid,
-                partnerName: partnerProfile?.displayName ?? 'Partner',
-                partnerProfile: partnerProfile ?? null,
-              };
-            }),
-          );
-          if (!cancelled) {
-            setRows(next);
-            setLoading(false);
-          }
-        })();
+        generation++;
+        liveIds = new Set(matches.map((m) => m.matchId));
+        after = null;
+        data.clear();
+        profiles.clear();
+        setRows([]);
+        busy = false;
+        void merge(matches, generation, true).catch(fail);
+        void page();
       },
-      (error) => {
-        logDevError('MatchesScreen.listenMatches', error);
-        if (!cancelled) {
-          setWarning('Could not load matches. Pull down or reopen this tab to retry.');
-          setLoading(false);
-        }
-      },
+      fail,
     );
     return () => {
-      cancelled = true;
+      active = false;
       unsubscribe();
     };
   }, [currentUser, blockRetry]);
@@ -108,25 +166,35 @@ export function MatchesScreen() {
       setUnreadByMatch({});
       return;
     }
-    const unsubscribes = rows.map((row) =>
+    let active = true;
+    setUnreadByMatch({});
+    const unsubscribes = visibleIds.map((matchId) =>
       listenMemberState(
-        row.match.matchId,
+        matchId,
         currentUser.uid,
         (state) => {
+          if (!active) return;
           setUnreadByMatch((prev) => ({
             ...prev,
-            [row.match.matchId]: state.unreadCount,
+            [matchId]: state.unreadCount,
           }));
         },
         (error) => {
+          if (!active) return;
+          setUnreadByMatch((prev) => {
+            const next = { ...prev };
+            delete next[matchId];
+            return next;
+          });
           logDevError('MatchesScreen.listenMemberState', error);
         },
       ),
     );
     return () => {
+      active = false;
       unsubscribes.forEach((unsubscribe) => unsubscribe());
     };
-  }, [currentUser, rows]);
+  }, [currentUser, visibleIds]);
 
   const openPartnerProfile = (row: MatchRow) => {
     if (!currentUser || !currentProfile) {
@@ -211,7 +279,15 @@ export function MatchesScreen() {
       <View style={styles.screen}>
         {warning ? <Text style={styles.warning}>{warning}</Text> : null}
         <EmptyState
-          title="No matches yet"
+          actionTitle={warning ? 'Retry' : hasMore ? 'Load more' : undefined}
+          onAction={warning ? () => setBlockRetry((n) => n + 1) : () => loadPage.current()}
+          title={
+            warning
+              ? 'Matches unavailable'
+              : hasMore
+                ? 'No visible matches on this page'
+                : 'No matches yet'
+          }
           message="When you and another learner both choose Connect, your match shows up here."
         />
       </View>
@@ -222,10 +298,21 @@ export function MatchesScreen() {
     <FlatList
       style={styles.screen}
       contentContainerStyle={styles.list}
+      onViewableItemsChanged={visibleChanged}
       data={visibleRows}
+      ListFooterComponent={
+        hasMore ? (
+          <AppButton
+            disabled={paging}
+            title={paging ? 'Loading…' : 'Load more'}
+            onPress={() => loadPage.current()}
+          />
+        ) : null
+      }
       ListHeaderComponent={
         <>
           <View style={styles.infoCard}>
+            <Text>The tab indicator checks the 50 most recently updated matches.</Text>
             <Text style={styles.infoTitle}>In-app unread counts are live</Text>
             <Text style={styles.infoText}>
               Badges show unread messages inside the app. Push notifications are coming later.
@@ -235,48 +322,54 @@ export function MatchesScreen() {
         </>
       }
       keyExtractor={(row) => row.match.matchId}
-      renderItem={({ item }) => (
-        <View style={styles.row}>
-          <Pressable
-            style={({ pressed }) => [styles.profileTarget, pressed && styles.pressed]}
-            onPress={() => openPartnerProfile(item)}
-          >
-            <View style={styles.avatarWrap}>
-              <ProfileAvatar profile={item.partnerProfile} name={item.partnerName} size={44} />
-            </View>
-            <View style={styles.rowText}>
-              <View style={styles.nameRow}>
-                <Text style={styles.name} numberOfLines={1}>
-                  {item.partnerName}
-                </Text>
-                {(unreadByMatch[item.match.matchId] ?? 0) > 0 ? (
-                  <View style={styles.unreadBadge}>
-                    <Text style={styles.unreadBadgeText}>
-                      {unreadByMatch[item.match.matchId] > 99
-                        ? '99+'
-                        : unreadByMatch[item.match.matchId]}
-                    </Text>
-                  </View>
-                ) : null}
+      renderItem={({ item }) =>
+        unreadByMatch[item.match.matchId] === undefined ? (
+          <View style={styles.row}>
+            <Text>Checking match availability…</Text>
+          </View>
+        ) : (
+          <View style={styles.row}>
+            <Pressable
+              style={({ pressed }) => [styles.profileTarget, pressed && styles.pressed]}
+              onPress={() => openPartnerProfile(item)}
+            >
+              <View style={styles.avatarWrap}>
+                <ProfileAvatar profile={item.partnerProfile} name={item.partnerName} size={44} />
               </View>
-              <Text style={styles.lastMessage} numberOfLines={1}>
-                {item.match.lastMessage ?? 'Say hello!'}
-              </Text>
-            </View>
-          </Pressable>
-          <Pressable
-            style={({ pressed }) => [styles.chatButton, pressed && styles.pressed]}
-            onPress={() =>
-              navigation.navigate('Chat', {
-                matchId: item.match.matchId,
-                partnerName: item.partnerName,
-              })
-            }
-          >
-            <Text style={styles.chatButtonText}>Chat</Text>
-          </Pressable>
-        </View>
-      )}
+              <View style={styles.rowText}>
+                <View style={styles.nameRow}>
+                  <Text style={styles.name} numberOfLines={1}>
+                    {item.partnerName}
+                  </Text>
+                  {(unreadByMatch[item.match.matchId] ?? 0) > 0 ? (
+                    <View style={styles.unreadBadge}>
+                      <Text style={styles.unreadBadgeText}>
+                        {unreadByMatch[item.match.matchId] > 99
+                          ? '99+'
+                          : unreadByMatch[item.match.matchId]}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text style={styles.lastMessage} numberOfLines={1}>
+                  {item.match.lastMessage ?? 'Say hello!'}
+                </Text>
+              </View>
+            </Pressable>
+            <Pressable
+              style={({ pressed }) => [styles.chatButton, pressed && styles.pressed]}
+              onPress={() =>
+                navigation.navigate('Chat', {
+                  matchId: item.match.matchId,
+                  partnerName: item.partnerName,
+                })
+              }
+            >
+              <Text style={styles.chatButtonText}>Chat</Text>
+            </Pressable>
+          </View>
+        )
+      }
     />
   );
 }

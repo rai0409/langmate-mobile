@@ -6,12 +6,17 @@ import { logDevError } from '../utils/logging';
 import { useAuth } from './AuthContext';
 
 interface UnreadContextValue {
-  totalUnreadCount: number;
+  recentUnreadCount: number;
 }
 
 const UnreadContext = createContext<UnreadContextValue | undefined>(undefined);
 
 export function UnreadProvider({ children }: { children: React.ReactNode }) {
+  const { currentUser } = useAuth();
+  return <AccountUnread key={currentUser?.uid ?? ''}>{children}</AccountUnread>;
+}
+
+function AccountUnread({ children }: { children: React.ReactNode }) {
   const { currentUser } = useAuth();
   const [unreadByMatch, setUnreadByMatch] = useState<Record<string, number>>({});
 
@@ -21,13 +26,17 @@ export function UnreadProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    let active = true;
+    const subscriptions = new Map<string, symbol>();
     const memberStateUnsubscribes = new Map<string, () => void>();
     const unsubscribeMatches = listenMatchesForUser(
       currentUser.uid,
       (matches) => {
+        if (!active) return;
         const matchIds = new Set(matches.map((match) => match.matchId));
         for (const [matchId, unsubscribe] of memberStateUnsubscribes) {
           if (!matchIds.has(matchId)) {
+            subscriptions.delete(matchId);
             unsubscribe();
             memberStateUnsubscribes.delete(matchId);
             setUnreadByMatch((prev) => {
@@ -39,16 +48,25 @@ export function UnreadProvider({ children }: { children: React.ReactNode }) {
         }
         for (const match of matches) {
           if (memberStateUnsubscribes.has(match.matchId)) continue;
+          const token = Symbol();
+          subscriptions.set(match.matchId, token);
           const unsubscribe = listenMemberState(
             match.matchId,
             currentUser.uid,
             (state) => {
+              if (!active || subscriptions.get(match.matchId) !== token) return;
               setUnreadByMatch((prev) => ({
                 ...prev,
                 [match.matchId]: state.unreadCount,
               }));
             },
             (error) => {
+              if (!active || subscriptions.get(match.matchId) !== token) return;
+              setUnreadByMatch((prev) => {
+                const next = { ...prev };
+                delete next[match.matchId];
+                return next;
+              });
               logDevError('UnreadProvider.listenMemberState', error);
             },
           );
@@ -56,17 +74,23 @@ export function UnreadProvider({ children }: { children: React.ReactNode }) {
         }
       },
       (error) => {
+        subscriptions.clear();
+        memberStateUnsubscribes.forEach((stop) => stop());
+        memberStateUnsubscribes.clear();
+        setUnreadByMatch({});
         logDevError('UnreadProvider.listenMatches', error);
       },
     );
 
     return () => {
+      active = false;
+      subscriptions.clear();
       unsubscribeMatches();
       memberStateUnsubscribes.forEach((unsubscribe) => unsubscribe());
     };
   }, [currentUser]);
 
-  const totalUnreadCount = useMemo(
+  const recentUnreadCount = useMemo(
     () =>
       Object.values(unreadByMatch).reduce(
         (total, unreadCount) => total + Math.max(0, unreadCount),
@@ -75,7 +99,7 @@ export function UnreadProvider({ children }: { children: React.ReactNode }) {
     [unreadByMatch],
   );
 
-  const value = useMemo(() => ({ totalUnreadCount }), [totalUnreadCount]);
+  const value = useMemo(() => ({ recentUnreadCount }), [recentUnreadCount]);
 
   return <UnreadContext.Provider value={value}>{children}</UnreadContext.Provider>;
 }

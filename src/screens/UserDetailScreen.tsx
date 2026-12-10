@@ -1,5 +1,6 @@
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import React, { useState } from 'react';
+import { discoverPage } from '../repositories/profileRepository';
+import React, { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { AppButton } from '../components/AppButton';
 import { Chip } from '../components/Chip';
@@ -43,6 +44,33 @@ export function UserDetailScreen({ route }: Props) {
   const [reportSent, setReportSent] = useState(false);
   const [showBlockConfirm, setShowBlockConfirm] = useState(false);
   const [isBlocked, setIsBlocked] = useState(false);
+
+  const owner = route.params.discoveryOwner;
+  const key = JSON.stringify([owner, currentUser?.uid, profile.uid]);
+  const [approved, setApproved] = useState<string | null>(null);
+  useEffect(() => {
+    if (!owner || owner !== currentUser?.uid) return;
+    let active = true;
+    let generation = 0;
+    const verify = async () => {
+      const version = ++generation;
+      setApproved(null);
+      try {
+        const page = await discoverPage(null, profile.uid);
+        if (active && version === generation && page.profiles.some((p) => p.uid === profile.uid))
+          setApproved(key);
+      } catch (error) {
+        logDevError('UserDetail.verify', error);
+      }
+    };
+    void verify();
+    const timer = setInterval(() => void verify(), 30000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [currentUser?.uid, owner, key, profile.uid]);
+  if (owner && approved !== key) return <Text>Profile unavailable</Text>;
 
   // Preview/mock profiles must never produce Firestore writes: every action
   // below goes through this guard before touching a repository.

@@ -67,7 +67,7 @@ export const createMatchForMutualConnect = onDocumentWritten('swipes/{swipeId}',
       return;
     }
 
-    if (!reverseSwipeSnapshot.exists) {
+    if (matchSnapshot.exists || !reverseSwipeSnapshot.exists) {
       return;
     }
 
@@ -87,17 +87,11 @@ export const createMatchForMutualConnect = onDocumentWritten('swipes/{swipeId}',
     )
       return;
     const timestamp = FieldValue.serverTimestamp();
-    const existingCreatedAt = matchSnapshot.exists ? matchSnapshot.data()?.createdAt : undefined;
-
-    transaction.set(
-      matchRef,
-      {
-        matchId,
-        memberUids,
-        createdAt: existingCreatedAt ?? timestamp,
-        updatedAt: timestamp,
-      },
-      { merge: true },
-    );
+    transaction.create(matchRef, {
+      matchId,
+      memberUids,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
   });
 });

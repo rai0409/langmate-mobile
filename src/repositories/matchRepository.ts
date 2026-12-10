@@ -3,6 +3,11 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
+  orderBy,
+  documentId,
+  startAfter,
+  Timestamp,
   limit,
   onSnapshot,
   query,
@@ -99,6 +104,70 @@ export async function listMatchesForUser(
   return snapshot.docs.map((d) => ({ ...(d.data() as Match), matchId: d.id }));
 }
 
+export function matchActivity(match: Match): string {
+  if (match.updatedAt instanceof Timestamp) return match.updatedAt.valueOf();
+  const times = [match.createdAt, match.lastSentAt].filter(
+    (time): time is Timestamp => time instanceof Timestamp,
+  );
+  return (
+    times
+      .map((time) => time.valueOf())
+      .sort()
+      .pop() ?? ''
+  );
+}
+
+export interface MatchHistoryCursor {
+  owner: string;
+  activity: { time: unknown; id: string } | null;
+  legacy: string | null;
+}
+
+export async function matchHistoryPage(uid: string, cursor: MatchHistoryCursor | null) {
+  if (cursor && cursor.owner !== uid) throw new Error('Account changed.');
+  const base = query(
+    collection(getConfiguredDb(), MATCHES),
+    where('memberUids', 'array-contains', uid),
+  );
+  const [ordered, legacy] = await Promise.all([
+    !cursor || cursor.activity
+      ? getDocsFromServer(
+          query(
+            base,
+            orderBy('updatedAt', 'desc'),
+            orderBy(documentId(), 'desc'),
+            ...(cursor?.activity ? [startAfter(cursor.activity.time, cursor.activity.id)] : []),
+            limit(MATCHES_QUERY_LIMIT),
+          ),
+        )
+      : null,
+    !cursor || cursor.legacy
+      ? getDocsFromServer(
+          query(
+            base,
+            orderBy(documentId()),
+            ...(cursor?.legacy ? [startAfter(cursor.legacy)] : []),
+            limit(MATCHES_QUERY_LIMIT),
+          ),
+        )
+      : null,
+  ]);
+  const rows = [
+    ...(ordered?.docs ?? []),
+    ...(legacy?.docs ?? []).filter((doc) => doc.get('updatedAt') === undefined),
+  ];
+  const last = ordered?.docs[ordered.docs.length - 1];
+  const activity =
+    ordered?.size === MATCHES_QUERY_LIMIT && last
+      ? { time: last.get('updatedAt'), id: last.id }
+      : null;
+  const legacyId = legacy?.size === MATCHES_QUERY_LIMIT ? legacy.docs[legacy.size - 1].id : null;
+  return {
+    matches: rows.map((d) => ({ ...(d.data() as Match), matchId: d.id })),
+    cursor: activity || legacyId ? { owner: uid, activity, legacy: legacyId } : null,
+  };
+}
+
 export function listenMatchesForUser(
   uid: string,
   callback: (matches: Match[]) => void,
@@ -107,8 +176,16 @@ export function listenMatchesForUser(
 ): () => void {
   const db = getConfiguredDb();
   return onSnapshot(
-    query(collection(db, MATCHES), where('memberUids', 'array-contains', uid), limit(limitCount)),
+    query(
+      collection(db, MATCHES),
+      where('memberUids', 'array-contains', uid),
+      orderBy('updatedAt', 'desc'),
+      orderBy(documentId(), 'desc'),
+      limit(limitCount),
+    ),
+    { includeMetadataChanges: true },
     (snapshot) => {
+      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
       callback(snapshot.docs.map((d) => ({ ...(d.data() as Match), matchId: d.id })));
     },
     (error) => {

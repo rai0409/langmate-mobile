@@ -1,4 +1,12 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -7,9 +15,12 @@ import {
   type User,
 } from 'firebase/auth';
 import { auth, hasFirebaseConfig } from '../firebase/config';
+import { listenDeletionRequest } from '../repositories/accountDeletionRepository';
 import { invalidateCurrentExpoPushToken } from '../repositories/pushTokenRepository';
 
+export type SendAttempts = Map<string, { id: string; text: string }>;
 interface AuthContextValue {
+  sendAttempts: SendAttempts;
   currentUser: User | null;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<User>;
@@ -27,6 +38,13 @@ function notConfiguredError(): Error {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [sendAttempts, setSendAttempts] = useState<SendAttempts>(() => new Map());
+  const activeAttempts = useRef(sendAttempts);
+  const rotateAttempts = useCallback(() => {
+    activeAttempts.current.clear();
+    activeAttempts.current = new Map();
+    setSendAttempts(activeAttempts.current);
+  }, []);
   const [loading, setLoading] = useState<boolean>(hasFirebaseConfig());
 
   useEffect(() => {
@@ -35,15 +53,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     const unsubscribe = onAuthStateChanged(auth, (user) => {
+      rotateAttempts();
       setCurrentUser(user);
       setLoading(false);
     });
-    return unsubscribe;
-  }, []);
+    return () => {
+      activeAttempts.current.clear();
+      unsubscribe();
+    };
+  }, [rotateAttempts]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    let active = true;
+    const invalidate = () => {
+      if (active && auth?.currentUser === currentUser) rotateAttempts();
+    };
+    const stop = listenDeletionRequest(
+      currentUser.uid,
+      (request) => {
+        if (request && request.status !== 'cancelled') invalidate();
+      },
+      invalidate,
+    );
+    return () => {
+      active = false;
+      stop();
+    };
+  }, [currentUser, rotateAttempts]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
       currentUser,
+      sendAttempts,
       loading,
       signIn: async (email, password) => {
         if (!auth) throw notConfiguredError();
@@ -61,7 +103,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await firebaseSignOut(auth);
       },
     }),
-    [currentUser, loading],
+    [currentUser, loading, sendAttempts],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

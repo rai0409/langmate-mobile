@@ -1,3 +1,5 @@
+import { getFunctions, httpsCallable } from 'firebase/functions';
+import { requireAuth } from '../firebase/config';
 import {
   collection,
   doc,
@@ -88,4 +90,17 @@ export async function listDiscoverableProfiles(
     query(collection(db, PROFILES), where('isDiscoverable', '==', true), limit(limitCount)),
   );
   return snapshot.docs.map((d) => ({ ...(d.data() as Profile), uid: d.id }));
+}
+
+export interface ProfileCursor {
+  owner: string;
+  id: string;
+}
+
+export async function discoverPage(cursor: ProfileCursor | null, target?: string) {
+  const callable = httpsCallable<
+    { cursor: ProfileCursor | null; target?: string },
+    { profiles: Profile[]; cursor: ProfileCursor | null }
+  >(getFunctions(requireAuth().app, 'asia-northeast1'), 'discoverPage');
+  return (await callable(target ? { cursor, target } : { cursor })).data;
 }

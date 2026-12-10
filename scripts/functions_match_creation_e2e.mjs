@@ -174,6 +174,14 @@ try {
   if (!timestampsEqual(createdAt, rewrittenMatch.createdAt)) {
     throw new Error('createdAt changed after idempotent rewrite');
   }
+  const trigger = (await import('../functions/lib/matchCreation.js')).createMatchForMutualConnect;
+  const ref = db.doc(`swipes/${buildSwipeId(userA, userB)}`);
+  const after = await ref.get();
+  const delivery = { params: { swipeId: ref.id }, data: { after } };
+  await Promise.all([trigger.run(delivery), trigger.run(delivery)]);
+  const replayed = await readMatch(userA, userB);
+  if (!timestampsEqual(match.updatedAt, replayed.updatedAt))
+    throw new Error('Duplicate delivery changed match activity.');
   console.log('PASS functions match creation E2E: connect rewrite stayed idempotent');
 
   console.log('functions match creation E2E: case 4 skip does not match');

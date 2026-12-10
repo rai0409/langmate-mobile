@@ -69,6 +69,7 @@ export interface MatchMemberState {
 }
 
 export interface ChatMessage {
+  sentAt?: unknown;
   id?: string;
   fromUid: string;
   text: string;

@@ -1,7 +1,7 @@
 import { localRuntime } from '../functions/lib/config/isolation.js';
 import assert from 'node:assert/strict';
 import { initializeTestEnvironment, assertFails } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { createRequire } from 'node:module';
 import {
   processDeletion,
@@ -205,7 +205,7 @@ try {
     setDoc(doc(client, 'matches/block-hold/messages/probe'), {
       fromUid: retry.id,
       text: 'probe',
-      createdAt: new Date(),
+      sentAt: serverTimestamp(),
     }),
   );
   await assertFails(

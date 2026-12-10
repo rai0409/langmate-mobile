@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { getAuth } from 'firebase-admin/auth';
+import { verifiedCaller } from './verifiedCaller';
 import { getFirestore, Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { onCall, HttpsError, type CallableRequest } from 'firebase-functions/v2/https';
 import { GRACE_PERIOD_MS } from './accountDeletionProcessor';
@@ -102,14 +102,7 @@ async function handle(request: CallableRequest, cancel: boolean) {
   // The optional client UID binds UI intent across a sign-in change. Only the token selects the document.
   if ('uid' in data && data.uid !== request.auth.uid)
     throw new HttpsError('permission-denied', 'Account changed. Sign in again.');
-  const bearer = request.rawRequest.get('authorization')?.match(/^Bearer (\S+)$/i);
-  if (!bearer) throw new HttpsError('unauthenticated', 'Sign in again.');
-  const token = await getAuth()
-    .verifyIdToken(bearer[1], true)
-    .catch(() => {
-      throw new HttpsError('unauthenticated', 'Sign in again.');
-    });
-  if (token.uid !== request.auth.uid) throw new HttpsError('unauthenticated', 'Sign in again.');
+  const token = await verifiedCaller(request);
   await changeRequest(getFirestore(), token.uid, cancel, data.generation, token);
   return { ok: true };
 }
