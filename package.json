@@ -2,7 +2,7 @@
   "name": "pairchi-mobile",
   "version": "1.0.0",
   "engines": {
-    "node": ">=22.13 <23"
+    "node": ">=22.22.2 <23"
   },
   "main": "index.ts",
   "dependencies": {
@@ -73,8 +73,11 @@
   },
   "private": true,
   "overrides": {
-    "node-gyp": {
-      "undici": "6.28.1"
+    "firebase-tools": {
+      "tar": "8.1.7"
+    },
+    "@firebase/firestore": {
+      "@grpc/grpc-js": "1.14.7"
     }
   }
 }
