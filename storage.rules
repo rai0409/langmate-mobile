@@ -22,9 +22,20 @@ service firebase.storage {
 
     function canUseAccount(uid) {
       let path = /databases/(default)/documents/accountDeletionRequests/$(uid);
-      return !firestore.exists(path) || safeIntake(firestore.get(path).data, uid);
+      return unrestricted(uid) && (!firestore.exists(path) || safeIntake(firestore.get(path).data, uid));
     }
 
+    function permitted(d, uid) {
+      return d.uid == uid && d.generation is int && d.generation > 0
+        && d.effectiveAt is timestamp && d.effectiveAt <= request.time && d.revoked is bool
+        && ((d.action in ['warn','restrict','ban'] && d.until == null)
+          || (d.action == 'suspend' && d.until is timestamp && d.until > d.effectiveAt))
+        && (d.revoked || d.action == 'warn' || (d.action == 'suspend' && d.until <= request.time));
+    }
+    function unrestricted(uid) {
+      let path = /databases/(default)/documents/userModerationStatus/$(uid);
+      return !firestore.exists(path) || permitted(firestore.get(path).data, uid);
+    }
     function activeAccount() {
       return request.auth != null && canUseAccount(request.auth.uid);
     }

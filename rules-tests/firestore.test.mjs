@@ -178,8 +178,8 @@ await seed(async (db) => {
   });
 });
 await check(
-  'user can create own outgoing connect swipe',
-  'allow',
+  'Direct write denied / user can create own outgoing connect swipe',
+  'deny',
   setDoc(doc(aliceDb(), 'swipes', `${ALICE}_${CAROL}`), {
     fromUid: ALICE,
     toUid: CAROL,
@@ -373,7 +373,7 @@ await check(
   }),
 );
 for (const [label, body, expected] of [
-  ['message allows 2000 characters', { text: 'a'.repeat(2000) }, 'allow'],
+  ['direct write denied at 2000 characters', { text: 'a'.repeat(2000) }, 'deny'],
   ['message rejects more than 2000 characters', { text: 'a'.repeat(2001) }, 'deny'],
   ['message rejects unknown fields', { text: 'hello', unexpected: true }, 'deny'],
 ]) {
@@ -418,7 +418,7 @@ await check(
     },
     { merge: true },
   );
-  await check('member can batch message and match preview', 'allow', batch.commit());
+  await check('member cannot directly batch message and match preview', 'deny', batch.commit());
 }
 for (const fault of ['id', 'text', 'sender', 'time', 'two messages']) {
   const db = aliceDb();
@@ -488,8 +488,8 @@ await seed(async (db) => {
   });
 });
 await check(
-  'unblocked user can create connect swipe',
-  'allow',
+  'Direct write denied / unblocked user can create connect swipe',
+  'deny',
   setDoc(doc(aliceDb(), 'swipes', `${ALICE}_${BOB}`), {
     fromUid: ALICE,
     toUid: BOB,
@@ -581,8 +581,8 @@ for (const [name, db, fromUid, toUid] of [
   );
 }
 await check(
-  'A-to-B block still allows skip',
-  'allow',
+  'Direct write denied / A-to-B block still allows skip',
+  'deny',
   setDoc(doc(aliceDb(), 'swipes', `${ALICE}_${CAROL}`), {
     fromUid: ALICE,
     toUid: CAROL,
@@ -858,8 +858,8 @@ await seed(async (db) => {
   });
 });
 await check(
-  'reporter can create report',
-  'allow',
+  'Direct write denied / reporter can create report',
+  'deny',
   addDoc(collection(aliceDb(), 'reports'), {
     reporterUid: ALICE,
     reportedUid: BOB,
@@ -1327,7 +1327,7 @@ await check(
 await seed((db) => setDoc(doc(db, 'matches', 'pair'), { memberUids: [ALICE, BOB] }));
 for (const [label, allow] of [
   ['processing', 'deny'],
-  ['cancelled', 'allow'],
+  ['cancelled', 'deny'],
 ]) {
   if (label === 'cancelled') await state({ status: 'cancelled', cancelledAt: new Date() });
   for (const action of ['skip', 'connect'])
@@ -1399,8 +1399,8 @@ await check(
   }),
 );
 await check(
-  'peer report of processing user',
-  'allow',
+  'Direct write denied / peer report of processing user',
+  'deny',
   addDoc(collection(peer, 'reports'), {
     reporterUid: BOB,
     reportedUid: ALICE,
@@ -1409,6 +1409,45 @@ await check(
   }),
 );
 
+for (const name of [
+  'moderationRoles',
+  'moderationAudit',
+  'usageLimits',
+  'moderationAppeals',
+  'userModerationStatus',
+]) {
+  const ref = doc(aliceDb(), name, ALICE);
+  await check(name + ' private', 'deny', getDoc(ref));
+  await check(name + ' protected', 'deny', setDoc(ref, { active: true }));
+}
+await testEnv.clearFirestore();
+await seed((db) => setDoc(doc(db, 'profiles', ALICE), profile(ALICE, true)));
+const offline = aliceDb();
+await disableNetwork(offline);
+const moderatedWrite = assertFails(setDoc(doc(offline, 'profiles', ALICE), profile(ALICE, true)));
+await seed((db) =>
+  setDoc(doc(db, 'userModerationStatus', ALICE), {
+    uid: ALICE,
+    action: 'ban',
+    generation: 1,
+    revoked: false,
+    effectiveAt: new Date(0),
+    until: null,
+  }),
+);
+await enableNetwork(offline);
+await moderatedWrite;
+console.log('PASS T41 offline pending profile denied');
+await check('ban hides public profile', 'deny', getDoc(doc(bobDb(), 'profiles', ALICE)));
+await check(
+  'ban preserves protection',
+  'allow',
+  setDoc(doc(offline, 'blocks', 'alice_bob'), {
+    blockerUid: ALICE,
+    blockedUid: BOB,
+    createdAt: new Date(),
+  }),
+);
 await testEnv.cleanup();
 console.log(`\nRules tests: ${passed} passed, ${failed} failed`);
 if (failed > 0) {

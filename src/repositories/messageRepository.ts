@@ -1,3 +1,4 @@
+import { callSafety } from './callSafety';
 import {
   collection,
   doc,
@@ -5,19 +6,14 @@ import {
   documentId,
   endBefore,
   Timestamp,
-  increment,
   limitToLast,
   onSnapshot,
   orderBy,
   query,
-  serverTimestamp,
-  runTransaction,
 } from 'firebase/firestore';
-import { USE_SERVER_UNREAD_AUTHORITY } from '../config/unreadAuthority';
 import { MESSAGE_TEXT_MAX } from '../config/inputLimits';
 import { getConfiguredDb } from './firestoreHelpers';
-import { memberStateDocRef } from './memberStateRepository';
-import type { ChatMessage, Match } from '../types/domain';
+import type { ChatMessage } from '../types/domain';
 
 function messagesCollection(matchId: string) {
   return collection(getConfiguredDb(), 'matches', matchId, 'messages');
@@ -115,63 +111,5 @@ export async function sendMessage(
   if (trimmed.length > MESSAGE_TEXT_MAX) {
     throw new Error(`Message text must be ${MESSAGE_TEXT_MAX} characters or fewer.`);
   }
-  const db = getConfiguredDb();
-  const matchRef = doc(db, 'matches', matchId);
-  const message: ChatMessage = {
-    fromUid,
-    text: trimmed,
-    sentAt: serverTimestamp(),
-  };
-  const messageRef = doc(messagesCollection(matchId), messageId);
-  const commit = (confirmOnly: boolean) =>
-    runTransaction(db, async (tx) => {
-      const [matchSnapshot, prior] = await Promise.all([tx.get(matchRef), tx.get(messageRef)]);
-      const match = matchSnapshot.data() as Match | undefined;
-      const otherUid = match?.memberUids.find((uid) => uid !== fromUid);
-      if (!match || !match.memberUids.includes(fromUid) || !otherUid)
-        throw Object.assign(new Error('Chat unavailable.'), { code: 'permission-denied' });
-      if (prior.exists()) {
-        if (prior.get('fromUid') !== fromUid || prior.get('text') !== trimmed) {
-          throw Object.assign(new Error('This message ID already belongs to a different send.'), {
-            code: 'already-exists',
-          });
-        }
-        // An identical summary write revalidates both account and block guards at commit.
-        tx.set(matchRef, matchSnapshot.data()!);
-        return;
-      }
-      if (confirmOnly) throw new Error('No committed send to confirm.');
-      tx.set(messageRef, message);
-      tx.set(
-        doc(db, 'matches', matchId),
-        {
-          lastMessage: trimmed,
-          lastMessageId: messageId,
-          lastSentAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
-      if (!USE_SERVER_UNREAD_AUTHORITY) {
-        tx.set(
-          memberStateDocRef(matchId, otherUid),
-          {
-            unreadCount: increment(1),
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true },
-        );
-      }
-    });
-  try {
-    await commit(false);
-  } catch (original) {
-    // A concurrent transaction can win before Rules evaluate this creation.
-    // Confirm only an existing identical send under the same authorization.
-    try {
-      await commit(true);
-    } catch {
-      throw original;
-    }
-  }
+  await callSafety(fromUid, { kind: 'message', matchId, messageId, text: trimmed });
 }

@@ -26,3 +26,4 @@ export { discoverPage } from './discovery';
 export { acknowledgeChat } from './readPosition';
 
 export { updatePushRegistration } from './push/registration';
+export { safety } from './safety';

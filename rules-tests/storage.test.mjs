@@ -187,4 +187,19 @@ if (crossedClaim) {
   console.log('OBSERVED resumable upload after processing transition; residual object=' + orphan);
 } else throw new Error('Emulator did not exercise the intermediate resumable transfer');
 
+await resetRequest();
+await testEnv.withSecurityRulesDisabled(async (ctx) => {
+  await uploadBytes(ref(ctx.storage(), path()), bytes(10), jpeg());
+  await setDoc(doc(ctx.firestore(), 'userModerationStatus', ALICE), {
+    uid: ALICE,
+    action: 'ban',
+    generation: 1,
+    effectiveAt: new Date(0),
+    revoked: false,
+    until: null,
+  });
+});
+await assertFails(getBytes(ref(storage(BOB), path())));
+await assertFails(uploadBytes(ref(storage(ALICE), path()), bytes(10), jpeg()));
+console.log('PASS T46 moderated avatar read and write denied');
 await testEnv.cleanup();

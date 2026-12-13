@@ -191,6 +191,11 @@ jobs:
         run: npm run test:push-r1
       - name: Receipt state fairness
         run: npm run test:push-r2
+      - name: Moderation and safety
+        run: |
+          npm run test:moderation
+          npm run test:moderation-r1
+          node scripts/moderation_ui.test.mjs
 
   web-build:
     name: Web and Functions build

@@ -1,3 +1,6 @@
+import { SafetyScreen } from './SafetyScreen';
+import { doc, collection } from 'firebase/firestore';
+import { getConfiguredDb } from '../repositories/firestoreHelpers';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { discoverPage } from '../repositories/profileRepository';
 import React, { useEffect, useState } from 'react';
@@ -41,6 +44,7 @@ export function UserDetailScreen({ route }: Props) {
   const [showReportForm, setShowReportForm] = useState(false);
   const [reportReason, setReportReason] = useState<ReportReason>('spam');
   const [reportDetails, setReportDetails] = useState('');
+  const pendingReport = React.useRef<{ key: string; id: string } | null>(null);
   const [reportSent, setReportSent] = useState(false);
   const [showBlockConfirm, setShowBlockConfirm] = useState(false);
   const [isBlocked, setIsBlocked] = useState(false);
@@ -49,7 +53,7 @@ export function UserDetailScreen({ route }: Props) {
   const key = JSON.stringify([owner, currentUser?.uid, profile.uid]);
   const [approved, setApproved] = useState<string | null>(null);
   useEffect(() => {
-    if (!owner || owner !== currentUser?.uid) return;
+    if (isPreview || !currentUser || (owner && owner !== currentUser.uid)) return;
     let active = true;
     let generation = 0;
     const verify = async () => {
@@ -69,8 +73,21 @@ export function UserDetailScreen({ route }: Props) {
       active = false;
       clearInterval(timer);
     };
-  }, [currentUser?.uid, owner, key, profile.uid]);
-  if (owner && approved !== key) return <Text>Profile unavailable</Text>;
+  }, [currentUser, owner, key, profile.uid, isPreview]);
+  if (!isPreview && approved !== key)
+    return (
+      <>
+        <Text>Profile unavailable</Text>
+        {currentUser && (!owner || owner === currentUser.uid) && hasFirebaseConfig() && (
+          <SafetyScreen
+            key={key}
+            fixedTarget={profile.uid}
+            state={{ action: 'none', generation: 0, until: null }}
+            onDelete={() => {}}
+          />
+        )}
+      </>
+    );
 
   // Preview/mock profiles must never produce Firestore writes: every action
   // below goes through this guard before touching a repository.
@@ -118,14 +135,42 @@ export function UserDetailScreen({ route }: Props) {
     if (!guardWrites()) return;
     setBusy(true);
     try {
-      await reportUser(currentUser!.uid, profile.uid, reportReason, reportDetails);
+      const key = JSON.stringify([
+        currentUser!.uid,
+        profile.uid,
+        reportReason,
+        reportDetails.trim(),
+      ]);
+      if (pendingReport.current?.key !== key)
+        pendingReport.current = { key, id: doc(collection(getConfiguredDb(), 'reports')).id };
+      await reportUser(
+        currentUser!.uid,
+        profile.uid,
+        reportReason,
+        reportDetails,
+        pendingReport.current.id,
+      );
+      pendingReport.current = null;
       setReportSent(true);
       setShowReportForm(false);
       setReportDetails('');
       notify('Report sent', 'Thank you. Our team will review this profile.');
     } catch (e) {
-      logDevError('UserDetailScreen.report', e);
-      notify('Could not send report', getErrorMessage(e));
+      const denied = [
+        'invalid-argument',
+        'permission-denied',
+        'already-exists',
+        'failed-precondition',
+      ].includes((e as { code?: string }).code ?? '');
+      if (denied) pendingReport.current = null;
+      notify(
+        'Could not send report',
+        e instanceof Error && e.message.startsWith('Limit reached')
+          ? e.message
+          : denied
+            ? 'Report rejected. Check your details.'
+            : 'Result unknown. Retry with the same details.',
+      );
     } finally {
       setBusy(false);
     }
@@ -309,10 +354,13 @@ export function UserDetailScreen({ route }: Props) {
         <AppButton title="Connect" onPress={handleConnect} disabled={busy || isBlocked} />
         <View style={styles.gap} />
         <AppButton
-          title="Report"
-          onPress={() => setShowReportForm(true)}
+          title={reportSent ? 'Start another report' : 'Report'}
+          onPress={() => {
+            setReportSent(false);
+            setShowReportForm(true);
+          }}
           variant="secondary"
-          disabled={busy || reportSent}
+          disabled={busy}
         />
         <View style={styles.gap} />
         <AppButton

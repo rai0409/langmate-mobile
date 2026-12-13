@@ -20,6 +20,7 @@ import { invalidateCurrentExpoPushToken } from '../repositories/pushTokenReposit
 
 export type SendAttempts = Map<string, { id: string; text: string }>;
 interface AuthContextValue {
+  sessionGeneration: number;
   sendAttempts: SendAttempts;
   currentUser: User | null;
   loading: boolean;
@@ -39,10 +40,12 @@ function notConfiguredError(): Error {
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [sendAttempts, setSendAttempts] = useState<SendAttempts>(() => new Map());
+  const [sessionGeneration, setSessionGeneration] = useState(0);
   const activeAttempts = useRef(sendAttempts);
   const rotateAttempts = useCallback(() => {
     activeAttempts.current.clear();
     activeAttempts.current = new Map();
+    setSessionGeneration((n) => n + 1);
     setSendAttempts(activeAttempts.current);
   }, []);
   const [loading, setLoading] = useState<boolean>(hasFirebaseConfig());
@@ -86,6 +89,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     () => ({
       currentUser,
       sendAttempts,
+      sessionGeneration,
       loading,
       signIn: async (email, password) => {
         if (!auth) throw notConfiguredError();
@@ -115,7 +119,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         await firebaseSignOut(auth);
       },
     }),
-    [currentUser, loading, sendAttempts],
+    [currentUser, loading, sendAttempts, sessionGeneration],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

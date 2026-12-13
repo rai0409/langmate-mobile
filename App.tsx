@@ -1,3 +1,4 @@
+import { SafetyScreen, useSafety } from './src/screens/SafetyScreen';
 import { NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import {
@@ -100,7 +101,16 @@ function ProfileEntry({ navigation }: NativeStackScreenProps<RootStackParamList,
 }
 
 function AppFlow() {
-  const { currentUser, loading } = useAuth();
+  const { currentUser, loading, sessionGeneration } = useAuth();
+  const state = useSafety(currentUser?.uid, sessionGeneration);
+  const [ack, setAck] = React.useState('');
+  const key = JSON.stringify([
+    currentUser?.uid,
+    sessionGeneration,
+    state?.generation,
+    state?.action,
+  ]);
+  const restricted = state?.action !== 'none' && !(state?.action === 'warn' && ack === key);
   const { profile, profileLoading } = useCurrentProfile();
 
   if (!hasFirebaseConfig()) {
@@ -114,10 +124,21 @@ function AppFlow() {
   }
   return (
     <>
-      <PushTokenRegistration />
+      {!restricted && <PushTokenRegistration />}
       <NavigationContainer>
-        <Stack.Navigator key={currentUser.uid}>
-          {profileLoading || !isProfileComplete(profile) ? (
+        <Stack.Navigator key={JSON.stringify([currentUser.uid, sessionGeneration])}>
+          {restricted ? (
+            <Stack.Screen name="ProfileEntry" options={{ title: 'Account safety' }}>
+              {({ navigation }) => (
+                <SafetyScreen
+                  key={key}
+                  state={state ?? { action: 'checking', generation: 0, until: null }}
+                  onContinue={state?.action === 'warn' ? () => setAck(key) : undefined}
+                  onDelete={() => navigation.navigate('AccountDeletion')}
+                />
+              )}
+            </Stack.Screen>
+          ) : profileLoading || !isProfileComplete(profile) ? (
             <Stack.Screen
               name="ProfileEntry"
               component={ProfileEntry}
@@ -129,9 +150,7 @@ function AppFlow() {
               <Stack.Screen
                 name="UserDetail"
                 component={UserDetailScreen}
-                options={({ route }) => ({
-                  title: route.params.profile.displayName,
-                })}
+                options={{ title: 'Profile' }}
               />
               <Stack.Screen
                 name="Chat"
