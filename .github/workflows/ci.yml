@@ -60,6 +60,7 @@ jobs:
         run: |
           node scripts/chat_state.test.mjs
           node scripts/auth_send_session.test.mjs
+          node scripts/push_session.test.mjs
           node scripts/read_position_r1.test.mjs
           node scripts/unread_window_r1.test.mjs
 
@@ -184,6 +185,12 @@ jobs:
 
       - name: Push Functions E2E (fake provider)
         run: npm run test:functions:push
+      - name: Push reliability and recovery fixtures
+        run: npm run test:push-reliability
+      - name: Registration continuity, deletion reconciliation and scheduler fairness
+        run: npm run test:push-r1
+      - name: Receipt state fairness
+        run: npm run test:push-r2
 
   web-build:
     name: Web and Functions build

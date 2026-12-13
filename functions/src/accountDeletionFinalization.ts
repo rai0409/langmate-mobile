@@ -1,3 +1,4 @@
+import { externalDeliveryEvidence } from './notificationOutbox';
 import { localRuntime } from './config/isolation';
 import { randomUUID } from 'node:crypto';
 import { getAuth } from 'firebase-admin/auth';
@@ -70,6 +71,9 @@ export async function inspectAuth(read: () => Promise<unknown>): Promise<Observa
 }
 
 function inspectPush(doc: QueryDocumentSnapshot): Observation {
+  const evidence = externalDeliveryEvidence(doc.data());
+  if (evidence.uncertain) return 'external_unknown';
+  if (doc.get('externalDelivery')?.version === 1) return 'absent';
   const status = doc.get('status');
   if (
     status === 'skipped' ||
@@ -164,6 +168,11 @@ export async function reconcileDeletion(event: DocumentSnapshot, previousRun?: s
     db.collection('users/' + uid + '/pushTokens').select(),
     () => 'present',
   );
+  if (results.tokens === 'absent')
+    results.tokens = await inspectQuery(
+      db.collection('pushTokenOwners').where('uid', '==', uid).select(),
+      () => 'present',
+    );
   results.memberState = await inspectQuery(
     db.collection('matches').where('memberUids', 'array-contains', uid).select(),
     (doc) => documentPresence(() => doc.ref.collection('memberStates').doc(uid).get()),
@@ -182,7 +191,17 @@ export async function reconcileDeletion(event: DocumentSnapshot, previousRun?: s
       db
         .collection('notificationOutbox')
         .where(field, '==', uid)
-        .select('status', 'deliveryPhase', 'receiptStatus'),
+        .select(
+          'status',
+          'deliveryPhase',
+          'receiptStatus',
+          'externalDelivery',
+          'devices',
+          'ticketIds',
+          'receiptResults',
+          'retryCount',
+          'providerResponse',
+        ),
       inspectPush,
     );
   const entitlement = await documentPresence(() => db.doc('entitlements/' + uid).get());

@@ -70,7 +70,10 @@
     "moderation:fixture": "node scripts/moderation_review_fixture.mjs",
     "account-deletion:fixture": "node scripts/account_deletion_request_fixture.mjs",
     "test:profile-recovery": "node scripts/profile_recovery.test.mjs",
-    "test:environment-isolation": "npm --prefix functions run build && node scripts/environment_isolation.test.mjs"
+    "test:environment-isolation": "npm --prefix functions run build && node scripts/environment_isolation.test.mjs",
+    "test:push-reliability": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage --project demo-langmate \"node scripts/push_reliability_e2e.mjs\"",
+    "test:push-r1": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage --project demo-langmate \"node scripts/push_r1_e2e.mjs\"",
+    "test:push-r2": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage --project demo-langmate \"node scripts/push_r2_e2e.mjs\""
   },
   "private": true,
   "overrides": {

@@ -13,11 +13,15 @@ type ExpoReceipt = { status?: string; details?: { error?: string } };
 export class ExpoPushProvider implements PushProvider {
   readonly name = 'expo';
 
-  constructor(private readonly accessToken: string) {}
+  constructor(
+    private readonly accessToken: string,
+    private readonly transport: typeof fetch,
+  ) {}
 
   async sendPushBatch(targets: PushTarget[], payload: PushPayload): Promise<PushResult[]> {
-    const response = await fetch('https://exp.host/--/api/v2/push/send', {
+    const response = await this.transport('https://exp.host/--/api/v2/push/send', {
       method: 'POST',
+      signal: AbortSignal.timeout(10_000),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${this.accessToken}` },
       body: JSON.stringify(
         targets.map((target) => ({
@@ -28,15 +32,13 @@ export class ExpoPushProvider implements PushProvider {
         })),
       ),
     });
+    if (response.status === 401 || response.status === 403)
+      return targets.map((target) =>
+        normalizeTicket(target, { status: 'error', details: { error: 'InvalidCredentials' } }),
+      );
     if (!response.ok) throw new Error(`Expo HTTP ${response.status}`);
     const body = (await response.json()) as { data?: ExpoTicket[] };
-    if (
-      !Array.isArray(body.data) ||
-      body.data.length !== targets.length ||
-      body.data.some(
-        (ticket) => !(ticket?.status === 'error' || (ticket?.status === 'ok' && ticket.id)),
-      )
-    ) {
+    if (!Array.isArray(body.data) || body.data.length !== targets.length) {
       throw new Error('Incomplete Expo acceptance response');
     }
     return targets.map((target, index) => normalizeTicket(target, body.data?.[index]));
@@ -44,8 +46,9 @@ export class ExpoPushProvider implements PushProvider {
 
   async getReceipts(ticketIds: string[]): Promise<ReceiptResult[]> {
     if (ticketIds.length === 0) return [];
-    const response = await fetch('https://exp.host/--/api/v2/push/getReceipts', {
+    const response = await this.transport('https://exp.host/--/api/v2/push/getReceipts', {
       method: 'POST',
+      signal: AbortSignal.timeout(10_000),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${this.accessToken}` },
       body: JSON.stringify({ ids: ticketIds }),
     });
@@ -57,6 +60,23 @@ export class ExpoPushProvider implements PushProvider {
 
 export function normalizeTicket(target: PushTarget, ticket: ExpoTicket | undefined): PushResult {
   const code = ticket?.details?.error;
+  if (
+    ticket?.status !== 'error' &&
+    !(
+      ticket?.status === 'ok' &&
+      typeof ticket.id === 'string' &&
+      ticket.id.trim() &&
+      ticket.id.length <= 256
+    )
+  )
+    return {
+      target,
+      ok: false,
+      retryable: false,
+      permanent: false,
+      invalidToken: false,
+      code: 'acceptance_unknown',
+    };
   if (ticket?.status === 'ok' && ticket.id)
     return {
       target,
@@ -73,7 +93,17 @@ export function normalizeReceipt(
   ticketId: string,
   receipt: ExpoReceipt | undefined,
 ): ReceiptResult {
-  const code = receipt?.details?.error;
+  if (!receipt || (receipt.status !== 'ok' && receipt.status !== 'error')) {
+    return {
+      ticketId,
+      ok: false,
+      retryable: true,
+      permanent: false,
+      invalidToken: false,
+      code: 'ReceiptUnavailable',
+    };
+  }
+  const code = receipt.details?.error;
   if (receipt?.status === 'ok')
     return { ticketId, ok: true, retryable: false, permanent: false, invalidToken: false };
   return { ticketId, ok: false, code, ...classifyProviderCode(code) };

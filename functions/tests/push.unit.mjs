@@ -66,3 +66,8 @@ assert.equal(
   false,
 );
 console.log('PASS push provider unit tests');
+
+assert.deepEqual(payload.data, { notificationType: 'message_received' });
+assert.equal(normalizeReceipt('delayed', undefined).retryable, true);
+assert.equal(normalizeReceipt('delayed', undefined).permanent, false);
+console.log('PASS T21/T36 generic payload, minimal routing data, delayed receipt');
