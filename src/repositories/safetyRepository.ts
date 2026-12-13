@@ -1,5 +1,5 @@
+import { callSafety } from './callSafety';
 import {
-  addDoc,
   collection,
   doc,
   getDocs,
@@ -10,9 +10,9 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore';
-import { getConfiguredDb, removeUndefinedFields } from './firestoreHelpers';
+import { getConfiguredDb } from './firestoreHelpers';
 import { REPORT_DETAILS_MAX } from '../config/inputLimits';
-import type { Block, Report, ReportReason } from '../types/domain';
+import type { Block, ReportReason } from '../types/domain';
 
 const BLOCKS = 'blocks';
 const BLOCK_WINDOW_LIMIT = 500;
@@ -145,6 +145,8 @@ export async function reportUser(
   reportedUid: string,
   reason: ReportReason,
   details?: string,
+  operationId = doc(collection(getConfiguredDb(), 'reports')).id,
+  evidence?: { matchId: string; messageId: string },
 ): Promise<void> {
   const trimmedDetails = details?.trim();
   if (reportedUid === reporterUid) {
@@ -153,13 +155,12 @@ export async function reportUser(
   if (trimmedDetails && trimmedDetails.length > REPORT_DETAILS_MAX) {
     throw new Error(`Report details must be ${REPORT_DETAILS_MAX} characters or fewer.`);
   }
-  const db = getConfiguredDb();
-  const report: Report = {
-    reporterUid,
-    reportedUid,
+  await callSafety(reporterUid, {
+    kind: 'report',
+    ...evidence,
+    target: reportedUid,
+    operationId,
     reason,
-    details: trimmedDetails || undefined,
-    createdAt: serverTimestamp(),
-  };
-  await addDoc(collection(db, 'reports'), removeUndefinedFields({ ...report }));
+    details: trimmedDetails ?? '',
+  });
 }

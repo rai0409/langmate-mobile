@@ -6,6 +6,8 @@ import { getSafeErrorMessage } from './errorLogging';
  * anything that is not an Error-with-message or a string becomes the fallback.
  */
 export function getErrorMessage(error: unknown, fallback?: string): string {
+  if (error instanceof Error && /^Limit reached\. Retry after [0-9/:, .APM-]+$/.test(error.message))
+    return error.message;
   const message = getSafeErrorMessage(error);
   return message || fallback || 'Something went wrong.';
 }

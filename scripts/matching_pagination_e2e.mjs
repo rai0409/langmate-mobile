@@ -178,7 +178,14 @@ connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
 const actor = (await signInAnonymously(auth)).user.uid;
 const store = client.getFirestore(app);
 client.connectFirestoreEmulator(store, '127.0.0.1', 8080);
+const bridge = (owner) => ({
+  callSafety: (uid, data) => {
+    assert.equal(uid, owner);
+    return require('./lib/safety').safetyOperation(db, uid, data);
+  },
+});
 const modules = {
+  './callSafety': bridge(actor),
   'firebase/firestore': client,
   './firestoreHelpers': { getConfiguredDb: () => store },
   '../config/unreadAuthority': { USE_SERVER_UNREAD_AUTHORITY: true },
@@ -280,6 +287,7 @@ const secondStore = client.getFirestore(secondApp);
 client.connectFirestoreEmulator(secondStore, '127.0.0.1', 8080);
 const other = repository('messageRepository', {
   ...modules,
+  './callSafety': bridge(secondUid),
   './firestoreHelpers': { getConfiguredDb: () => secondStore },
 });
 const race = db.doc('matches/race');

@@ -1,41 +1,5 @@
-// ============================================================
-// Pairchi — production-oriented Firestore security rules
-// ============================================================
-// Canonical, deployable rules file. Mirrors the data model written by the
-// repositories in src/repositories/* (the source of truth):
-//   profiles/{uid}                       (setDoc merge; fields incl. uid, isDiscoverable)
-//   swipes/{fromUid}_{toUid}             (setDoc; fromUid, toUid, action, createdAt)
-//   matches/{sortedUidA}_{sortedUidB}    (Function-created; matchId, memberUids[2], createdAt, updatedAt; + lastMessage/lastSentAt on update)
-//   matches/{matchId}/messages/{autoId}  (addDoc; fromUid, text, createdAt)
-//   matches/{matchId}/memberStates/{uid} (setDoc merge; unreadCount, lastReadAt, muted)
-//   entitlements/{uid}                   (read-only client entitlement; defaults to free if absent)
-//   blocks/{blockerUid}_{blockedUid}     (setDoc; blockerUid, blockedUid, createdAt)
-//   reports/{autoId}                     (addDoc; reporterUid, reportedUid, reason, createdAt)
-//   reportReviews/{reportId}             (admin-only review metadata; client denied)
-//   moderationReviews/{reviewId}         (admin-only review events; client denied)
-//   userModeration/{uid}                 (admin-only user status; client denied)
-//   accountDeletionRequests/{uid}        (owner request record; no actual deletion)
-//
-// VALIDATION & DEPLOY:
-//   - These rules have been exercised with the Firebase Emulator Suite
-//     (npm run test:rules). Re-run after any change.
-//   - Cloud deployment is closed pending isolated staging registration.
-//   - Prompt007 did NOT deploy these to the real project.
-//
-// PRODUCTION CAVEATS:
-//   - Mutual-connect match creation is handled by Cloud Functions/Admin SDK
-//     after validating both swipe documents. Client match creation is denied.
-//   - Reports are create-only from clients; reading/acting on them must be
-//     done by admin/moderation tooling (Admin SDK / Cloud Functions, which
-//     bypass these rules). No client may read reports.
-//   - Moderation review/status collections are explicitly client-denied until
-//     a server-backed custom-claims admin model is implemented and tested.
-//   - Account deletion requests are only request records. Actual deletion and
-//     retention handling require a future Admin SDK / Cloud Functions workflow.
-//   - Client-side block filtering in the app is UX, not security; these
-//     rules are the actual boundary.
-// ============================================================
-
+// Pairchi Development Emulator. The safety Callable owns reports, swipes,
+// message creation and match summaries. Moderation records are server-only.
 rules_version = '2';
 
 service cloud.firestore {
@@ -68,7 +32,21 @@ service cloud.firestore {
       return uid is string && uid.size() > 0 && uid.size() <= 128 && !uid.matches('.*/.*') && !(uid in ['mock-current-user','mock-haruka','mock-oliver','mock-jiwoo','mock-lucia','mock-camille']);
     }
 
+    function permitted(d, uid) {
+      return d.uid == uid && d.generation is int && d.generation > 0
+        && d.effectiveAt is timestamp && d.effectiveAt <= request.time && d.revoked is bool
+        && ((d.action in ['warn','restrict','ban'] && d.until == null)
+          || (d.action == 'suspend' && d.until is timestamp && d.until > d.effectiveAt))
+        && (d.revoked || d.action == 'warn' || (d.action == 'suspend' && d.until <= request.time));
+    }
+    function unrestricted(uid) {
+      let path = /databases/$(database)/documents/userModerationStatus/$(uid);
+      return !exists(path) || permitted(get(path).data, uid);
+    }
     function activeAccount() {
+      return safetyAccount() && unrestricted(request.auth.uid);
+    }
+    function safetyAccount() {
       return request.auth != null && canUseAccount(request.auth.uid);
     }
 
@@ -87,7 +65,7 @@ service cloud.firestore {
 
     function matchIsBlocked(memberUids) {
       return memberUids.size() != 2
-        || !canUseAccount(memberUids[0]) || !canUseAccount(memberUids[1])
+        || !unrestricted(memberUids[0]) || !unrestricted(memberUids[1]) || !canUseAccount(memberUids[0]) || !canUseAccount(memberUids[1])
         || isBlockedBetween(memberUids[0], memberUids[1]);
     }
 
@@ -126,7 +104,7 @@ service cloud.firestore {
       }
       // Owner reads own profile; any signed-in user reads discoverable ones.
       allow read: if activeAccount()
-        && (request.auth.uid == uid || resource.data.isDiscoverable == true);
+        && (request.auth.uid == uid || (resource.data.isDiscoverable == true && unrestricted(uid) && canUseAccount(uid)));
       // Only the owner may write, and the embedded uid must match the doc id
       // (covers both create and the merge-based edit-profile update).
       allow create, update: if activeAccount()
@@ -148,26 +126,7 @@ service cloud.firestore {
     match /swipes/{swipeId} {
       // Only the swiping user writes; fromUid cannot be spoofed; the doc id
       // must equal fromUid_toUid; action is constrained to the app's values.
-      function validSwipe() {
-        return activeAccount()
-        && request.resource.data.keys().hasOnly(['fromUid', 'toUid', 'action', 'createdAt'])
-        && request.resource.data.fromUid == request.auth.uid
-        && validTarget(request.resource.data.toUid)
-        && canUseAccount(request.resource.data.toUid)
-        && request.resource.data.toUid != request.auth.uid
-        && request.resource.data.action in ['connect', 'skip']
-        && request.resource.data.createdAt is timestamp
-        && swipeId == request.resource.data.fromUid + '_' + request.resource.data.toUid
-        // Skip remains available after a block; Connect does not.
-        && (request.resource.data.action != 'connect'
-          || !isBlockedBetween(request.resource.data.fromUid, request.resource.data.toUid));
-      }
-      allow create: if validSwipe();
-      allow update: if validSwipe() && request.resource.data == resource.data;
-      // The mutual-connect check reads the incoming swipe via get(); that doc
-      // may not exist yet, so allow a get on a non-existent swipe (returns
-      // "not found", leaks nothing). For an existing swipe, only the two
-      // parties may read it.
+      allow create, update: if false;
       allow get: if activeAccount()
         && (resource == null
             || resource.data.fromUid == request.auth.uid
@@ -192,22 +151,7 @@ service cloud.firestore {
       // members only (the query constraint guarantees membership).
       allow list: if isMember(resource.data.memberUids);
       allow create: if false;
-      // Members may update only the chat-summary fields; membership is
-      // immutable from the client (memberUids can never be in the diff).
-      function summarizesNewMessage(id) {
-        let path = /databases/$(database)/documents/matches/$(matchId)/messages/$(id);
-        let message = getAfter(path).data;
-        return !exists(path) && message.fromUid == request.auth.uid
-          && message.text == request.resource.data.lastMessage;
-      }
-      allow update: if isMember(resource.data.memberUids)
-        && !matchIsBlocked(resource.data.memberUids)
-        && (request.resource.data == resource.data ||
-          (request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['lastMessage', 'lastMessageId', 'lastSentAt', 'updatedAt'])
-           && request.resource.data.lastSentAt == request.time && request.resource.data.updatedAt == request.time
-           && request.resource.data.lastMessageId is string && !request.resource.data.lastMessageId.matches('.*/.*')
-           && summarizesNewMessage(request.resource.data.lastMessageId)));
+      allow update: if false;
       allow delete: if false;
 
       // --------------------------------------------------------
@@ -218,25 +162,10 @@ service cloud.firestore {
       }
 
       match /messages/{messageId} {
-        function hasMatchingSummary() {
-          let path = /databases/$(database)/documents/matches/$(matchId);
-          let after = getAfter(path).data;
-          return after != get(path).data
-            && after.lastMessageId == messageId
-            && after.lastMessage == request.resource.data.text
-            && after.lastSentAt == request.time && after.updatedAt == request.time;
-        }
         // Members only.
         allow read: if isMember(matchMembers());
         // Members create their own messages with non-empty text.
-        allow create: if isMember(matchMembers())
-          && !matchIsBlocked(matchMembers())
-          && request.resource.data.keys().hasOnly(['fromUid', 'text', 'sentAt'])
-          && request.resource.data.fromUid == request.auth.uid
-          && request.resource.data.text is string
-          && request.resource.data.text.size() > 0
-          && request.resource.data.text.size() <= 2000
-          && request.resource.data.sentAt == request.time && hasMatchingSummary();
+        allow create: if false;
         allow update, delete: if false;
       }
 
@@ -269,14 +198,14 @@ service cloud.firestore {
     // ----------------------------------------------------------
     match /blocks/{blockId} {
       // Only the blocker creates their own block; doc id must match contents.
-      allow create: if activeAccount()
+      allow create: if safetyAccount()
         && request.resource.data.blockerUid == request.auth.uid
         && request.resource.data.blockedUid is string
         && request.resource.data.blockedUid != request.auth.uid
         && blockId == request.resource.data.blockerUid + '_' + request.resource.data.blockedUid;
       // Re-blocking the same pair is allowed, but a block document can never
       // be repurposed to point at another pair.
-      allow update: if activeAccount()
+      allow update: if safetyAccount()
         && request.resource.data.blockerUid == request.auth.uid
         && request.resource.data.blockerUid == resource.data.blockerUid
         && request.resource.data.blockedUid == resource.data.blockedUid
@@ -285,7 +214,7 @@ service cloud.firestore {
         && blockId == request.resource.data.blockerUid + '_' + request.resource.data.blockedUid;
       // Both sides may read (two-direction block filtering needs the blocked
       // user to see the incoming block).
-      allow read: if activeAccount()
+      allow read: if safetyAccount()
         && (resource.data.blockerUid == request.auth.uid
             || resource.data.blockedUid == request.auth.uid);
       // No unblock flow exists in the app yet.
@@ -293,24 +222,10 @@ service cloud.firestore {
     }
 
     // ----------------------------------------------------------
-    // reports/{autoId} — append-only from clients.
+    // reports/{operationHash} — server only.
     // ----------------------------------------------------------
     match /reports/{reportId} {
-      allow create: if activeAccount()
-        && request.resource.data.keys().hasOnly([
-          'reporterUid', 'reportedUid', 'reason', 'details', 'createdAt'
-        ])
-        && request.resource.data.reporterUid == request.auth.uid
-        && validTarget(request.resource.data.reportedUid)
-        && request.resource.data.reportedUid != request.auth.uid
-        && request.resource.data.reason in [
-          'spam', 'harassment', 'inappropriate_content', 'fake_profile', 'other'
-        ]
-        && (!('details' in request.resource.data)
-          || (request.resource.data.details is string
-              && request.resource.data.details.size() <= 2000))
-        && request.resource.data.createdAt is timestamp;
-      // Reads/mutations only via admin tooling (Admin SDK bypasses rules).
+      allow create: if false;
       allow read, update, delete: if false;
     }
 

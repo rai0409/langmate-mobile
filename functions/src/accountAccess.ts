@@ -1,3 +1,4 @@
+import { normal } from './moderationPolicy';
 import {
   Timestamp,
   type DocumentSnapshot,
@@ -39,7 +40,7 @@ const intakeFields = new Set([
 ]);
 
 // Read the same document that claimRequest changes, in the transaction that writes user data.
-export async function accountsAvailable(db: Firestore, tx: Transaction, ...uids: string[]) {
+export async function intakeAvailable(db: Firestore, tx: Transaction, ...uids: string[]) {
   const requests = await tx.getAll(
     ...[...new Set(uids)].map((uid) => db.collection('accountDeletionRequests').doc(uid)),
   );
@@ -69,4 +70,12 @@ export function safeIntake(snap: DocumentSnapshot) {
     ((d.status === 'scheduled' && d.cancelledAt == null) ||
       (d.status === 'cancelled' && d.cancelledAt instanceof Timestamp))
   );
+}
+
+export async function accountsAvailable(db: Firestore, tx: Transaction, ...uids: string[]) {
+  if (!(await intakeAvailable(db, tx, ...uids))) return false;
+  const states = await tx.getAll(
+    ...[...new Set(uids)].map((uid) => db.doc('userModerationStatus/' + uid)),
+  );
+  return states.every((doc) => normal(doc.data(), doc.id));
 }

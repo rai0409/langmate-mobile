@@ -1,3 +1,4 @@
+import { normal } from './moderationPolicy';
 import { verifiedCaller } from './verifiedCaller';
 import { FieldPath, getFirestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
@@ -61,12 +62,17 @@ export const discoverPage = onCall({ region: 'asia-northeast1' }, async (request
         db.doc(`blocks/${id}_${uid}`),
         db.doc(`swipes/${uid}_${id}`),
         db.doc(`accountDeletionRequests/${id}`),
+        db.doc(`userModerationStatus/${id}`),
       ]);
       const snapshots = checks.length ? await tx.getAll(...checks) : [];
       for (const [index, profile] of candidates.entries()) {
         const target = profile.id;
-        const [outgoing, incoming, swipe, deletion] = snapshots.slice(index * 4, index * 4 + 4);
+        const [outgoing, incoming, swipe, deletion, moderation] = snapshots.slice(
+          index * 5,
+          index * 5 + 5,
+        );
         if (
+          !normal(moderation.data(), target) ||
           outgoing.exists ||
           incoming.exists ||
           swipe.exists ||

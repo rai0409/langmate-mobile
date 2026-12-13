@@ -162,6 +162,27 @@ export async function reconcileDeletion(event: DocumentSnapshot, previousRun?: s
   if (start !== 'started') return start;
   const prefix = 'profilePhotos/' + uid + '/';
   const results: Record<string, Observation> = {};
+  results.moderationRetention = 'scope_undecided';
+  for (const [collection, field] of [
+    ['reports', 'reporterUid'],
+    ['reports', 'reportedUid'],
+    ['reportReviews', 'target'],
+    ['reportReviews', 'reporter'],
+    ['reportReviews', 'assignee'],
+    ['moderationAppeals', 'target'],
+    ['moderationAppeals', 'original'],
+    ['moderationAudit', 'uid'],
+    ['moderationAudit', 'target'],
+    ['usageLimits', 'uid'],
+    ['userModerationStatus', 'decider'],
+  ]) {
+    results[collection + '_' + field] = await inspectQuery(
+      db.collection(collection).where(field, '==', uid).select(),
+      () => 'scope_undecided',
+    );
+  }
+  for (const collection of ['moderationRoles', 'userModerationStatus'])
+    results[collection] = await documentPresence(() => db.doc(collection + '/' + uid).get());
   results.auth = await inspectAuth(() => getAuth().getUser(uid));
   results.profile = await documentPresence(() => db.doc('profiles/' + uid).get());
   results.tokens = await inspectQuery(

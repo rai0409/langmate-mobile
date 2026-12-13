@@ -1,3 +1,4 @@
+import { SafetyScreen } from './SafetyScreen';
 import { compareFirestoreIds } from '../utils/firestoreOrder';
 import { useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -72,6 +73,7 @@ function ChatSession({ route, navigation }: Props) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [selected, setSelected] = useState<{ target: string; messageId: string } | null>(null);
   const [partnerUid, setPartnerUid] = useState<string | null>(null);
   const [partnerProfile, setPartnerProfile] = useState<Profile | null>(null);
   const [partnerProfileError, setPartnerProfileError] = useState<string | null>(null);
@@ -405,6 +407,18 @@ function ChatSession({ route, navigation }: Props) {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 88 : 0}
     >
+      {selected && (
+        <>
+          <AppButton title="Close safety options" onPress={() => setSelected(null)} />
+          <SafetyScreen
+            key={selected.messageId}
+            fixedTarget={selected.target}
+            evidence={{ matchId, messageId: selected.messageId }}
+            state={{ action: 'none', generation: 0, until: null }}
+            onDelete={() => {}}
+          />
+        </>
+      )}
       <FlatList
         ref={listRef}
         style={styles.list}
@@ -430,6 +444,12 @@ function ChatSession({ route, navigation }: Props) {
           return (
             <View style={[styles.bubble, isMine ? styles.bubbleMine : styles.bubbleTheirs]}>
               <Text style={isMine ? styles.textMine : styles.textTheirs}>{item.text}</Text>
+              {!isMine && partnerUid && item.fromUid === partnerUid && item.id && !cached && (
+                <AppButton
+                  title="Report message"
+                  onPress={() => setSelected({ target: item.fromUid, messageId: item.id! })}
+                />
+              )}
             </View>
           );
         }}

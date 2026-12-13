@@ -73,7 +73,9 @@
     "test:environment-isolation": "npm --prefix functions run build && node scripts/environment_isolation.test.mjs",
     "test:push-reliability": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage --project demo-langmate \"node scripts/push_reliability_e2e.mjs\"",
     "test:push-r1": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage --project demo-langmate \"node scripts/push_r1_e2e.mjs\"",
-    "test:push-r2": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage --project demo-langmate \"node scripts/push_r2_e2e.mjs\""
+    "test:push-r2": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage --project demo-langmate \"node scripts/push_r2_e2e.mjs\"",
+    "test:moderation": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage --project demo-langmate \"node scripts/moderation_e2e.mjs\"",
+    "test:moderation-r1": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage --project demo-langmate \"node scripts/moderation_r1_e2e.mjs\""
   },
   "private": true,
   "overrides": {

@@ -9,6 +9,8 @@ const { act, create } = renderer;
 const pass = ({ children }) => children;
 const native = new Proxy({}, { get: (_, name) => String(name) });
 let uid = 'first';
+let sessionGeneration = 1,
+  summary = { action: 'none', generation: 0, until: null };
 let access, profile, observed;
 const subscriptions = (record) => (id, next, error) => {
   const listener = { id, next, error, closed: false };
@@ -28,11 +30,13 @@ function navigation() {
         );
       const screens = flatten(children);
       const screen = screens.find((s) => s.name === route) ?? screens[0];
+      if (screen.children) return screen.children({ navigation: { navigate } });
       return React.createElement(screen.component, { navigation: { navigate } });
     },
   };
 }
 const mocks = {
+  SafetyScreen: { useSafety: () => summary, SafetyScreen: 'SafetyScreen' },
   react: React,
   'react-native': native,
   '@react-navigation/native': { NavigationContainer: pass },
@@ -40,7 +44,10 @@ const mocks = {
   '@react-navigation/bottom-tabs': { createBottomTabNavigator: navigation },
   'react-native-safe-area-context': { SafeAreaProvider: pass },
   'expo-status-bar': { StatusBar: () => null },
-  AuthContext: { AuthProvider: pass, useAuth: () => ({ currentUser: { uid }, loading: false }) },
+  AuthContext: {
+    AuthProvider: pass,
+    useAuth: () => ({ currentUser: { uid }, loading: false, sessionGeneration }),
+  },
   config: { hasFirebaseConfig: () => true },
   theme: { colors: {} },
   accountDeletionRepository: {
@@ -172,6 +179,30 @@ await act(() => access.next(null));
 assert.equal(profile.id, uid);
 await act(() => profile.next(null));
 state('missing');
+const updateSummary = async (value) => {
+  summary = value;
+  await act(() => tree.update(React.createElement(App)));
+};
+const safety = () => tree.root.findByType('SafetyScreen').props;
+const warning = { action: 'warn', generation: 1, until: null };
+await updateSummary(warning);
+await act(() => safety().onContinue());
+assert.ok(!has('SafetyScreen'));
+sessionGeneration++;
+await updateSummary(warning);
+assert.ok(has('SafetyScreen'));
+await act(() => safety().onContinue());
+await updateSummary({ ...warning, generation: 2 });
+assert.ok(has('SafetyScreen'));
+for (const value of [null, { action: 'unavailable', generation: 0, until: null }]) {
+  sessionGeneration++;
+  await updateSummary(value);
+  assert.equal(safety().state.action, value?.action ?? 'checking');
+  assert.ok(!has('DiscoverScreen') && !has('OnboardingScreen'));
+  await act(() => safety().onDelete());
+  assert.ok(has('AccountDeletionScreen'));
+}
+console.log('PASS R1-T22 R1-T23 warning reset and deletion navigation');
 await act(() => tree.unmount());
 console.log(
   'PASS profile loading, missing, initial error, retry, stale snapshot, account restriction, cancellation, deletion navigation and UID switch',

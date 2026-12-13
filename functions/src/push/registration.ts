@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { verifiedCaller } from '../verifiedCaller';
-import { accountsAvailable } from '../accountAccess';
+import { accountsAvailable, intakeAvailable } from '../accountAccess';
 import { localRuntime } from '../config/isolation';
 import { isExpoPushToken } from './provider';
 
@@ -51,7 +51,7 @@ export async function applyRegistration(
   const device = db.doc('users/' + input.uid + '/pushTokens/' + deviceId);
   const key = input.token && registering ? digest(input.token) : undefined;
   return db.runTransaction(async (tx) => {
-    if (!(await accountsAvailable(db, tx, input.uid))) {
+    if (!(await (registering ? accountsAvailable : intakeAvailable)(db, tx, input.uid))) {
       if (!registering) return { status: 'account_closed' };
       throw new HttpsError('failed-precondition', 'Account unavailable.');
     }
