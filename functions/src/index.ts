@@ -24,3 +24,5 @@ export { requestAccountDeletion, cancelAccountDeletion } from './accountDeletion
 export { observeDeletionOutcome } from './accountDeletionFinalization';
 export { discoverPage } from './discovery';
 export { acknowledgeChat } from './readPosition';
+
+export { updatePushRegistration } from './push/registration';

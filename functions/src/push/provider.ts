@@ -1,13 +1,7 @@
 export type PushPayload = {
   title: string;
   body: string;
-  data: {
-    matchId: string;
-    senderId: string;
-    messageId: string;
-    notificationType: string;
-    idempotencyKey: string;
-  };
+  data: { notificationType: 'message_received' };
 };
 
 export type PushTarget = { token: string; tokenId: string };
@@ -67,14 +61,12 @@ export function validatePayload(payload: PushPayload): boolean {
   );
 }
 
-export function makeMessagePayload(
-  input: Omit<PushPayload['data'], 'idempotencyKey'> & { idempotencyKey: string },
-): PushPayload {
+export function makeMessagePayload(): PushPayload {
   return {
     title: 'New message',
     // Deliberately never derive this from message text; lock-screen content is private.
     body: 'You have a new message in Pairchi.',
-    data: input,
+    data: { notificationType: 'message_received' },
   };
 }
 

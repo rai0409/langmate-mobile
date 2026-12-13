@@ -99,7 +99,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       },
       signOut: async () => {
         if (!auth) throw notConfiguredError();
-        if (currentUser) await invalidateCurrentExpoPushToken(currentUser.uid);
+        if (currentUser) {
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              invalidateCurrentExpoPushToken(currentUser.uid),
+              new Promise<void>((resolve) => {
+                timeout = setTimeout(resolve, 4500);
+              }),
+            ]);
+          } finally {
+            clearTimeout(timeout);
+          }
+        }
         await firebaseSignOut(auth);
       },
     }),

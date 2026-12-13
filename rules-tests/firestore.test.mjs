@@ -1177,6 +1177,13 @@ await check(
 // =========================================================
 // users/{uid}/pushTokens/{deviceId}
 // =========================================================
+for (const path of [
+  'notificationOutbox/forged',
+  'pushTokenOwners/forged',
+  'pushMaintenance/queueCursor',
+]) {
+  await check('T04 server state ' + path, 'deny', setDoc(doc(aliceDb(), path), { status: 'sent' }));
+}
 console.log('pushTokens:');
 await testEnv.clearFirestore();
 const pushToken = (uid, deviceId, extra = {}) => ({
@@ -1196,8 +1203,8 @@ await seed(async (db) => {
   await setDoc(doc(db, 'users', BOB, 'pushTokens', 'bob-device'), pushToken(BOB, 'bob-device'));
 });
 await check(
-  'owner can register own push token',
-  'allow',
+  'direct registration requires the server callable',
+  'deny',
   setDoc(
     doc(aliceDb(), 'users', ALICE, 'pushTokens', 'alice-device'),
     pushToken(ALICE, 'alice-device'),
@@ -1222,8 +1229,8 @@ await check(
   updateDoc(doc(bobDb(), 'users', BOB, 'pushTokens', 'bob-device'), { uid: ALICE }),
 );
 await check(
-  'owner can invalidate current token fields',
-  'allow',
+  'invalidation requires the server callable',
+  'deny',
   updateDoc(doc(bobDb(), 'users', BOB, 'pushTokens', 'bob-device'), {
     enabled: false,
     invalidatedAt: new Date(),
@@ -1358,8 +1365,8 @@ for (const [label, allow] of [
   });
   await check(label + ' chat batch', allow, batch.commit());
   await check(
-    label + ' token registration',
-    allow,
+    label + ' direct token registration',
+    'deny',
     setDoc(doc(session, 'users', ALICE, 'pushTokens', 'device'), pushToken(ALICE, 'device')),
   );
 }

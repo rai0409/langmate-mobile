@@ -33,6 +33,50 @@ export function interruptedDelivery(status: unknown, phase: unknown) {
   };
 }
 
+// Non-identifying evidence that survives token and ticket erasure.
+export function externalDeliveryEvidence(row: FirebaseFirestore.DocumentData) {
+  const saved = row.externalDelivery;
+  if (
+    saved?.version === 1 &&
+    ['accepted', 'uncertain', 'stopped'].every((k) => typeof saved[k] === 'boolean')
+  )
+    return {
+      version: 1,
+      accepted: saved.accepted === true,
+      uncertain: saved.uncertain === true,
+      stopped: saved.stopped === true,
+    };
+  const devices = Array.isArray(row.devices) ? row.devices : [];
+  const accepted =
+    row.status === 'sent' ||
+    !!row.ticketIds?.length ||
+    devices.some((d) => d?.ticketId || d?.state === 'accepted');
+  const stopped =
+    ['pending', 'retryable_failed', 'skipped'].includes(row.status) ||
+    (row.status === 'processing' && row.deliveryPhase === 'claimed') ||
+    devices.some((d) => ['skipped', 'retryable_failed', 'claimed'].includes(d?.state));
+  const uncertain =
+    saved != null ||
+    (!devices.length && (row.retryCount > 0 || row.providerResponse != null)) ||
+    row.status === 'delivery_unknown' ||
+    (row.status === 'processing' && row.deliveryPhase !== 'claimed') ||
+    devices.some(
+      (d) =>
+        !d ||
+        !['accepted', 'skipped', 'retryable_failed', 'permanently_failed', 'claimed'].includes(
+          d.state,
+        ),
+    ) ||
+    (accepted &&
+      (!devices.length ||
+        row.receiptStatus !== 'confirmed' ||
+        devices.some(
+          (d) => d?.state === 'accepted' && row.receiptResults?.[d.ticketId] !== 'confirmed',
+        ))) ||
+    (!devices.length && !['pending', 'processing'].includes(row.status));
+  return { version: 1, accepted, uncertain, stopped };
+}
+
 export type DeliveryProvider =
   typeof DELIVERY_PROVIDER_NOT_CONFIGURED | typeof DELIVERY_PROVIDER_EXPO;
 

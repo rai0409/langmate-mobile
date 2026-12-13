@@ -18,7 +18,7 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 
 import { generationOf, snapshotGeneration, safeIntake } from './accountAccess';
-import { interruptedDelivery } from './notificationOutbox';
+import { externalDeliveryEvidence, interruptedDelivery } from './notificationOutbox';
 export { snapshotGeneration } from './accountAccess';
 
 export const GRACE_PERIOD_MS = Number(
@@ -239,10 +239,24 @@ export async function processDeletion(
     for (const field of ['recipientUid', 'senderUid']) {
       await eachPage(db.collection('notificationOutbox').where(field, '==', uid), (tx, doc) => {
         const status = doc.get('status');
-        if (['pending', 'processing', 'retryable_failed'].includes(status))
-          tx.update(doc.ref, interruptedDelivery(status, doc.get('deliveryPhase')));
+        const evidence = externalDeliveryEvidence(doc.data());
+        const interrupted = ['pending', 'processing', 'retryable_failed'].includes(status);
+        tx.update(doc.ref, {
+          ...(interrupted ? interruptedDelivery(status, doc.get('deliveryPhase')) : {}),
+          ...(evidence.accepted ? { status: 'sent' } : {}),
+          externalDelivery: evidence,
+          devices: FieldValue.delete(),
+          ticketIds: FieldValue.delete(),
+          ticketTokenIds: FieldValue.delete(),
+          receiptResults: FieldValue.delete(),
+          providerResponse: FieldValue.delete(),
+          receiptStatus: evidence.uncertain ? 'receipt_unknown' : 'skipped',
+        });
       });
     }
+    await eachPage(db.collection('pushTokenOwners').where('uid', '==', uid), (tx, doc) =>
+      tx.delete(doc.ref),
+    );
     // Owner-scoped installation records can be removed after disabling delivery.
     await eachPage(db.collection('users/' + uid + '/pushTokens'), (tx, doc) => tx.delete(doc.ref));
     // A member state is private to its path UID; the match and peer state are shared history.

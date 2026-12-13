@@ -68,6 +68,7 @@ export const incrementUnreadForMessage = onDocumentCreated(
         messageSnapshot.ref,
       );
       if (
+        current.data()?.fromUid !== senderUid ||
         outgoing.exists ||
         incoming.exists ||
         !current.createTime?.isEqual(messageSnapshot.createTime)
