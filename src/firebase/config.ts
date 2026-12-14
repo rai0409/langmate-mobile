@@ -34,11 +34,21 @@ function firebaseConfigError(): string | null {
     return 'Firebase environment is missing or invalid.';
   if (target !== 'development') return 'Cloud Firebase registration is awaiting approval.';
   const config = Constants.expoConfig;
+  // Expo's Web manifest omits both native sections. Reject partial or conflicting IDs.
+  const nativeId = 'com.rai0409.pairchi.dev';
+  const nativeIdentity =
+    config?.ios?.bundleIdentifier === nativeId && config?.android?.package === nativeId;
+  const identityMatches =
+    Platform.OS === 'web'
+      ? config?.name === 'Pairchi Dev' &&
+        config.slug === 'pairchi' &&
+        config.scheme === 'pairchi.dev' &&
+        ((config.ios === undefined && config.android === undefined) || nativeIdentity)
+      : nativeIdentity;
   if (
     !config ||
     config.extra?.environment !== target ||
-    config.ios?.bundleIdentifier !== 'com.rai0409.pairchi.dev' ||
-    config.android?.package !== 'com.rai0409.pairchi.dev' ||
+    !identityMatches ||
     Constants.easConfig?.projectId ||
     config.extra?.eas?.projectId
   )

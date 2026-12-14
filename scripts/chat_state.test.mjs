@@ -16,6 +16,8 @@ const esm = ts.transpileModule(readFileSync('src/screens/ChatScreen.tsx', 'utf8'
 const profile = { uid: 'alice' };
 const sendAttempts = new Map();
 const modules = {
+  '@react-navigation/elements': { useHeaderHeight: () => 64 },
+  'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 20 }) },
   inputLimits: { MESSAGE_TEXT_MAX: 2000 },
   firestoreOrder: { compareFirestoreIds: (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)) },
   react: React,
@@ -94,7 +96,11 @@ await act(async () => listener.next([msg(5)], true));
 assert.deepEqual(ids(), []);
 await act(async () => listener.next([msg(5)], false));
 assert.deepEqual(ids(), ['5']);
-await act(async () => root.root.findByType('TextInput').props.onChangeText('Synthetic reply'));
+await act(async () =>
+  root.root
+    .findByType('TextInput')
+    .props.onChangeText('日本語 🌏\n' + 'Learning together. '.repeat(80).trimEnd()),
+);
 const send = () =>
   root.root
     .findAllByType('Pressable')
@@ -104,14 +110,31 @@ await act(async () => {
   await Promise.all([send(), send()]);
 });
 assert.equal(calls.length, 1);
+assert.equal(root.root.findByType('TextInput').props.editable, false);
+assert.equal(root.root.findByType('TextInput').props.accessibilityLabel, 'Message');
+assert.ok(
+  root.root
+    .findAllByType('Pressable')
+    .some((n) => n.props.accessibilityLabel === 'Retry' && !n.props.disabled),
+);
+assert.equal(root.root.findAllByType('LearningSupportBar').length, 0);
 await act(async () => root.update(view('another')));
 await act(async () => root.update(view('two')));
-assert.equal(root.root.findByType('TextInput').props.value, 'Synthetic reply');
+assert.equal(
+  root.root.findByType('TextInput').props.value,
+  '日本語 🌏\n' + 'Learning together. '.repeat(80).trimEnd(),
+);
 await act(async () => {
   await send();
 });
 assert.equal(calls.length, 2);
 assert.deepEqual(calls[0], calls[1]);
+assert.equal(root.root.findByType('TextInput').props.value, '');
+assert.ok(
+  root.root
+    .findAllByType('Pressable')
+    .some((n) => n.props.accessibilityLabel === 'Send' && n.props.disabled),
+);
 // A new operation takes ownership when the user retries after re-entry.
 let finishOld;
 modules.messageRepository.sendMessage = () =>

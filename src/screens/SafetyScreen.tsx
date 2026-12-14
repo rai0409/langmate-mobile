@@ -1,3 +1,4 @@
+import { fieldStyle } from '../theme/theme';
 import React, { useState, useEffect } from 'react';
 import { Button, Text, TextInput, View, ScrollView } from 'react-native';
 import { doc, collection } from 'firebase/firestore';
@@ -125,7 +126,11 @@ export function SafetyScreen({
     }
   }
   return (
-    <ScrollView contentContainerStyle={{ padding: 24, gap: 16 }}>
+    <ScrollView
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={{ padding: 24, gap: 16 }}
+    >
       <Text accessibilityRole="header">
         {fixedTarget
           ? 'Safety options'
@@ -143,6 +148,8 @@ export function SafetyScreen({
       {onContinue && <Button title="Continue" onPress={onContinue} />}
       <View>
         <TextInput
+          style={fieldStyle}
+          accessibilityLabel="Appeal or report details"
           placeholder="Appeal or report details"
           multiline
           maxLength={2000}
@@ -170,6 +177,8 @@ export function SafetyScreen({
       </View>
       {!fixedTarget && (
         <TextInput
+          style={fieldStyle}
+          accessibilityLabel="Account ID for block or report"
           placeholder="Account ID for block or report"
           value={target}
           autoCapitalize="none"

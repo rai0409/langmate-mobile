@@ -148,7 +148,9 @@ function DiscoverySession() {
           message={
             blockVerificationFailed
               ? 'Reload to try again.'
-              : 'Reload or check back later for more partners.'
+              : hasMore
+                ? 'Try the next page to find more language partners.'
+                : 'Reload or check back later for more partners.'
           }
           actionTitle={hasMore ? 'Load more' : 'Reload'}
           onAction={() => {

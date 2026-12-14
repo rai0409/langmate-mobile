@@ -59,10 +59,18 @@ const base = require('../app.json').expo;
 const sdkSource = ts.transpileModule(readFileSync('src/firebase/config.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true },
 }).outputText;
-function client(environment, fields = {}, buildTarget = environment, realSdk = false) {
+function client(
+  environment,
+  fields = {},
+  buildTarget = environment,
+  realSdk = false,
+  platform = 'web',
+  adjust = () => {},
+) {
   if (buildTarget) process.env.EXPO_PUBLIC_APP_ENV = buildTarget;
   else delete process.env.EXPO_PUBLIC_APP_ENV;
   const config = configure({ config: base });
+  adjust(config);
   const exports = {};
   const calls = [];
   const app = {};
@@ -70,7 +78,7 @@ function client(environment, fields = {}, buildTarget = environment, realSdk = f
     if (id.endsWith('/development-firebase.json'))
       return require('../config/development-firebase.json');
     if (id === 'expo-constants') return { expoConfig: config };
-    if (id === 'react-native') return { Platform: { OS: 'web' } };
+    if (id === 'react-native') return { Platform: { OS: platform } };
     if (id.startsWith('@react-native')) return {};
     if (realSdk) return require(id);
     return new Proxy(
@@ -139,6 +147,40 @@ for (const args of [
   assert.ok(invalid.error);
   assert.equal(invalid.calls.length, 0);
 }
+// babel-preset-expo removes both native sections from public Web manifests.
+function webManifest(config) {
+  delete config.ios;
+  delete config.android;
+}
+function developmentClient(platform, adjust) {
+  return client('development', {}, 'development', false, platform, adjust);
+}
+assert.equal(developmentClient('web', webManifest).error, null);
+for (const platform of ['ios', 'android']) {
+  assert.equal(developmentClient(platform).error, null);
+  assert.ok(developmentClient(platform, webManifest).error);
+}
+for (const adjust of [
+  (c) => delete c.ios,
+  (c) => (c.android.package = 'other'),
+  ...['name', 'scheme', 'slug'].map((key) => (c) => {
+    webManifest(c);
+    c[key] = 'other';
+  }),
+  (c) => {
+    webManifest(c);
+    c.extra.eas = { projectId: 'other' };
+  },
+  (c) => {
+    webManifest(c);
+    c.extra.environment = 'staging';
+  },
+]) {
+  const result = developmentClient('web', adjust);
+  assert.ok(result.error);
+  assert.equal(result.calls.length, 0);
+}
+console.log('PASS Web manifest identity and native requirements');
 const ids = [];
 for (const env of ['development', 'staging', 'production']) {
   process.env.EXPO_PUBLIC_APP_ENV = env;

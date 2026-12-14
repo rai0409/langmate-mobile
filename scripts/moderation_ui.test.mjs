@@ -90,6 +90,7 @@ Object.assign(modules, {
       if (reports.length === 1) throw Error('lost');
     },
   },
+  '../theme/theme': { fieldStyle: {} },
   '../repositories/callSafety': { callSafety: (_, data) => appeals.push(data) },
 });
 new Function('require', 'exports', code)((key) => modules[key], api);

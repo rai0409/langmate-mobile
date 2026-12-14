@@ -10,7 +10,8 @@ export function SetupRequiredScreen() {
       <Text style={styles.title}>Firebase setup required</Text>
       <Text style={styles.body}>{getFirebaseConfigurationError()}</Text>
       <Text style={styles.body}>
-        For local development, copy .env.example to .env and start the Firebase Emulator Suite.
+        This build cannot connect. For local development, check the development build identity and
+        Firebase Emulator Suite settings in .env.example.
       </Text>
     </ScrollView>
   );

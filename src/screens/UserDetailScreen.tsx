@@ -211,12 +211,17 @@ export function UserDetailScreen({ route }: Props) {
   };
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <ScrollView
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
+      style={styles.screen}
+      contentContainerStyle={styles.content}
+    >
       {isPreview ? <Text style={styles.previewNote}>Preview data — sample profile</Text> : null}
 
       <View style={styles.profileCard}>
         <View style={styles.header}>
-          <ProfileAvatar profile={profile} size={92} />
+          <ProfileAvatar profile={profile} size={64} />
           <View style={styles.headerText}>
             <Text style={styles.name}>{profile.displayName}</Text>
             {profile.country ? <Text style={styles.country}>{profile.country}</Text> : null}
@@ -294,7 +299,7 @@ export function UserDetailScreen({ route }: Props) {
         {reportSent ? (
           <View style={styles.reportSuccess}>
             <Text style={styles.reportSuccessText}>
-              Report sent. Thank you for helping keep LangMate safe.
+              Report sent. Thank you for helping keep Pairchi safe.
             </Text>
           </View>
         ) : null}
@@ -320,6 +325,7 @@ export function UserDetailScreen({ route }: Props) {
               style={styles.detailsInput}
               value={reportDetails}
               onChangeText={setReportDetails}
+              accessibilityLabel="Report details"
               placeholder="Optional details"
               placeholderTextColor={colors.textMuted}
               multiline
@@ -530,6 +536,8 @@ const styles = StyleSheet.create({
     marginBottom: spacing.md,
   },
   confirmActions: {
+    flexWrap: 'wrap',
+    rowGap: spacing.sm,
     flexDirection: 'row',
     justifyContent: 'flex-end',
   },

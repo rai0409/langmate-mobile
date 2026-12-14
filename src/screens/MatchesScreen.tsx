@@ -1,3 +1,4 @@
+import { Timestamp } from 'firebase/firestore';
 import { compareFirestoreIds } from '../utils/firestoreOrder';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -44,6 +45,22 @@ interface MatchRow {
   partnerProfile: Profile | null;
 }
 
+function updatedLabel(match: Match) {
+  const time =
+    match.updatedAt instanceof Timestamp
+      ? match.updatedAt
+      : match.lastSentAt instanceof Timestamp
+        ? match.lastSentAt
+        : match.createdAt;
+  if (!(time instanceof Timestamp)) return null;
+  return time.toDate().toLocaleString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 export function MatchesScreen() {
   const { currentUser } = useAuth();
   const focused = useIsFocused();
@@ -64,7 +81,8 @@ function MatchSession() {
   const visibleChanged = useRef(({ viewableItems }: { viewableItems: { item: MatchRow }[] }) => {
     setVisibleIds(viewableItems.map(({ item }) => item.match.matchId));
   }).current;
-  const [unreadByMatch, setUnreadByMatch] = useState<Record<string, number>>({});
+  const [unreadByMatch, setUnreadByMatch] = useState<Record<string, number | undefined>>({});
+  const [memberRetry, retryMembers] = useState(0);
 
   const [hasMore, setHasMore] = useState(false);
   const [paging, setPaging] = useState(false);
@@ -75,6 +93,7 @@ function MatchSession() {
     let generation = 0;
     let busy = false;
     let after: MatchHistoryCursor | null = null;
+    let liveReady = Promise.resolve();
     const data = new Map<string, MatchRow>();
     const profiles = new Map<string, Promise<Profile | null>>();
     let liveIds = new Set<string>();
@@ -125,7 +144,7 @@ function MatchSession() {
       try {
         const result = await matchHistoryPage(currentUser.uid, after);
         if (!active || version !== generation) return;
-        await merge(result.matches, version);
+        await Promise.all([liveReady, merge(result.matches, version)]);
         if (!active || version !== generation) return;
         after = result.cursor;
         setHasMore(Boolean(after));
@@ -150,7 +169,8 @@ function MatchSession() {
         profiles.clear();
         setRows([]);
         busy = false;
-        void merge(matches, generation, true).catch(fail);
+        setLoading(true);
+        liveReady = merge(matches, generation, true).catch(fail);
         void page();
       },
       fail,
@@ -183,7 +203,7 @@ function MatchSession() {
           if (!active) return;
           setUnreadByMatch((prev) => {
             const next = { ...prev };
-            delete next[matchId];
+            next[matchId] = undefined;
             return next;
           });
           logDevError('MatchesScreen.listenMemberState', error);
@@ -194,7 +214,7 @@ function MatchSession() {
       active = false;
       unsubscribes.forEach((unsubscribe) => unsubscribe());
     };
-  }, [currentUser, visibleIds]);
+  }, [currentUser, visibleIds, memberRetry]);
 
   const openPartnerProfile = (row: MatchRow) => {
     if (!currentUser || !currentProfile) {
@@ -255,7 +275,12 @@ function MatchSession() {
     ? rows.filter((row) => Boolean(row.partnerUid) && !isUidBlocked(blockSets, row.partnerUid))
     : [];
 
-  if (loading) {
+  function retry() {
+    setLoading(true);
+    setWarning(null);
+    setBlockRetry((n) => n + 1);
+  }
+  if (loading && visibleRows.length === 0 && blockStatus !== 'failed') {
     return <LoadingScreen message="Loading your matches..." />;
   }
 
@@ -266,9 +291,7 @@ function MatchSession() {
           title={blockStatus === 'failed' ? 'Matches unavailable' : 'Loading your matches...'}
           message={warning ?? 'Verifying your block list before showing matches.'}
           actionTitle={blockStatus === 'failed' ? 'Retry' : undefined}
-          onAction={
-            blockStatus === 'failed' ? () => setBlockRetry((value) => value + 1) : undefined
-          }
+          onAction={blockStatus === 'failed' ? retry : undefined}
         />
       </View>
     );
@@ -280,7 +303,7 @@ function MatchSession() {
         {warning ? <Text style={styles.warning}>{warning}</Text> : null}
         <EmptyState
           actionTitle={warning ? 'Retry' : hasMore ? 'Load more' : undefined}
-          onAction={warning ? () => setBlockRetry((n) => n + 1) : () => loadPage.current()}
+          onAction={warning ? retry : () => loadPage.current()}
           title={
             warning
               ? 'Matches unavailable'
@@ -288,7 +311,11 @@ function MatchSession() {
                 ? 'No visible matches on this page'
                 : 'No matches yet'
           }
-          message="When you and another learner both choose Connect, your match shows up here."
+          message={
+            warning
+              ? 'Check your connection and try again.'
+              : 'When you and another learner both choose Connect, your match shows up here.'
+          }
         />
       </View>
     );
@@ -312,10 +339,10 @@ function MatchSession() {
       ListHeaderComponent={
         <>
           <View style={styles.infoCard}>
-            <Text>The tab indicator checks the 50 most recently updated matches.</Text>
-            <Text style={styles.infoTitle}>In-app unread counts are live</Text>
+            <Text style={styles.infoTitle}>Unread messages</Text>
             <Text style={styles.infoText}>
-              Badges show unread messages inside the app. Push notifications are coming later.
+              The tab dot covers only the 50 most recently updated matches. Tap a name for the
+              profile or Chat to write.
             </Text>
           </View>
           {warning ? <Text style={styles.warning}>{warning}</Text> : null}
@@ -325,11 +352,21 @@ function MatchSession() {
       renderItem={({ item }) =>
         unreadByMatch[item.match.matchId] === undefined ? (
           <View style={styles.row}>
-            <Text>Checking match availability…</Text>
+            {Object.hasOwn(unreadByMatch, item.match.matchId) ? (
+              <AppButton
+                title="Verify match again"
+                variant="secondary"
+                onPress={() => retryMembers((n) => n + 1)}
+              />
+            ) : (
+              <Text>Checking match availability…</Text>
+            )}
           </View>
         ) : (
           <View style={styles.row}>
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`View profile of ${item.partnerName}, ${unreadByMatch[item.match.matchId]} unread. ${item.match.lastMessage ?? ''}`}
               style={({ pressed }) => [styles.profileTarget, pressed && styles.pressed]}
               onPress={() => openPartnerProfile(item)}
             >
@@ -344,19 +381,22 @@ function MatchSession() {
                   {(unreadByMatch[item.match.matchId] ?? 0) > 0 ? (
                     <View style={styles.unreadBadge}>
                       <Text style={styles.unreadBadgeText}>
-                        {unreadByMatch[item.match.matchId] > 99
+                        {(unreadByMatch[item.match.matchId] ?? 0) > 99
                           ? '99+'
                           : unreadByMatch[item.match.matchId]}
                       </Text>
                     </View>
                   ) : null}
                 </View>
-                <Text style={styles.lastMessage} numberOfLines={1}>
-                  {item.match.lastMessage ?? 'Say hello!'}
+                <Text style={styles.lastMessage} numberOfLines={2}>
+                  {item.match.lastMessage || 'Say hello!'}
                 </Text>
+                <Text style={styles.lastMessage}>{updatedLabel(item.match)}</Text>
               </View>
             </Pressable>
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Chat with ${item.partnerName}`}
               style={({ pressed }) => [styles.chatButton, pressed && styles.pressed]}
               onPress={() =>
                 navigation.navigate('Chat', {
@@ -445,6 +485,8 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   chatButton: {
+    minHeight: 44,
+    justifyContent: 'center',
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.primary,
@@ -458,7 +500,7 @@ const styles = StyleSheet.create({
   },
   unreadBadge: {
     minWidth: 20,
-    height: 20,
+    minHeight: 20,
     borderRadius: radius.pill,
     backgroundColor: colors.danger,
     alignItems: 'center',

@@ -136,6 +136,22 @@ mocks.matchRepository = {
     }),
   matchActivity: (m) => m.updatedAt,
 };
+mocks['firebase/firestore'] = {
+  Timestamp: class Timestamp {
+    toDate() {
+      return new Date(2026, 0, 2, 9, 30);
+    }
+  },
+};
+mocks['react-native'].Pressable = 'Pressable';
+let confirmMember, failMember;
+mocks.memberStateRepository = {
+  listenMemberState: (_, __, next, error) => {
+    confirmMember = next;
+    failMember = error;
+    return () => {};
+  },
+};
 const screen = ts.transpileModule(readFileSync('src/screens/MatchesScreen.tsx', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true },
 }).outputText;
@@ -150,6 +166,30 @@ await act(async () => emitMatches([row('b', '2'), row('a', '1')]));
 await act(async () => resolveHistory({ matches: [row('a', '0'), row('b', '2')], cursor: null }));
 const order = () => root.root.findByType('FlatList').props.data.map((r) => r.match.matchId);
 assert.deepEqual(order(), ['b', 'a']);
+const currentList = () => root.root.findByType('FlatList').props;
+const item = {
+  ...currentList().data[0],
+  match: {
+    ...currentList().data[0].match,
+    updatedAt: new mocks['firebase/firestore'].Timestamp(),
+    lastMessage: 'こんにちは 🌏',
+  },
+};
+const renderRow = () => JSON.stringify(currentList().renderItem({ item }));
+await act(async () => currentList().onViewableItemsChanged({ viewableItems: [{ item }] }));
+assert.match(renderRow(), /Checking match availability/);
+await act(async () => confirmMember({ unreadCount: 102 }));
+assert.match(renderRow(), /99\+/);
+assert.match(renderRow(), /2026/);
+assert.match(renderRow(), /こんにちは 🌏/);
+await act(async () => failMember(new Error('offline')));
+assert.doesNotMatch(renderRow(), /こんにちは/);
+assert.match(renderRow(), /Verify match again/);
+await act(async () => currentList().renderItem({ item }).props.children.props.onPress());
+assert.match(renderRow(), /Checking match availability/);
+await act(async () => confirmMember({ unreadCount: 0 }));
+assert.match(renderRow(), /Chat with Synthetic/);
+console.log('PASS verified row, local date, badge, unconfirmed state and manual recovery');
 await act(async () => emitMatches([row('a', '3'), row('b', '2')]));
 assert.deepEqual(order(), ['a', 'b']);
 await act(async () => root.unmount());

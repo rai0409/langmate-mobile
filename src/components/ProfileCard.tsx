@@ -71,6 +71,11 @@ export function ProfileCard({
         <Text style={styles.langItem}>Goal: {learningGoalLabel(profile.learningGoal)}</Text>
       </View>
 
+      {profile.bio ? (
+        <Text style={styles.bio} numberOfLines={4}>
+          {profile.bio}
+        </Text>
+      ) : null}
       {profile.interests.length > 0 ? (
         <View style={styles.chipRow}>
           {profile.interests.map((interest) => (
@@ -96,17 +101,19 @@ export function ProfileCard({
         </View>
       ) : null}
 
+      {pending ? (
+        <Text accessibilityLiveRegion="polite">Saving choice…</Text>
+      ) : (
+        <Text style={typography.caption}>
+          Choose Skip to pass. Choose Connect to chat if they connect too.
+        </Text>
+      )}
       <View style={styles.actions}>
         <View style={styles.actionButton}>
           <AppButton title="Skip" disabled={pending} onPress={onSkip} variant="secondary" />
         </View>
         <View style={styles.actionButton}>
-          <AppButton
-            title={pending ? 'Saving…' : 'Connect'}
-            disabled={pending}
-            onPress={onConnect}
-            variant="primary"
-          />
+          <AppButton title="Connect" disabled={pending} onPress={onConnect} variant="primary" />
         </View>
       </View>
       <AppButton title="View Profile" onPress={onViewProfile} variant="ghost" />
@@ -136,16 +143,15 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.danger,
   },
+  bio: { ...typography.body, lineHeight: 22, marginTop: spacing.sm },
   header: {
+    flexWrap: 'wrap',
+    rowGap: spacing.sm,
     flexDirection: 'row',
     alignItems: 'flex-start',
     marginBottom: spacing.sm,
   },
-  headerText: {
-    flex: 1,
-    marginLeft: spacing.md,
-    marginRight: spacing.md,
-  },
+  headerText: { minWidth: 110, flex: 1, marginLeft: spacing.md, marginRight: spacing.md },
   name: {
     ...typography.subtitle,
   },
@@ -158,7 +164,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.xs,
-    maxWidth: 140,
+    maxWidth: 120,
   },
   scoreValue: {
     fontSize: 22,
@@ -177,30 +183,28 @@ const styles = StyleSheet.create({
   langRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: spacing.lg,
+    gap: spacing.xs,
     marginBottom: spacing.xs,
   },
-  langItem: {
-    ...typography.body,
-  },
+  langItem: { width: '100%', ...typography.body },
   chipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     marginTop: spacing.sm,
   },
   reasons: {
+    marginBottom: spacing.sm,
     marginTop: spacing.md,
     backgroundColor: colors.background,
     borderRadius: radius.md,
     padding: spacing.md,
   },
   actions: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     gap: spacing.md,
     marginTop: spacing.lg,
     marginBottom: spacing.xs,
   },
-  actionButton: {
-    flex: 1,
-  },
+  actionButton: { minWidth: 102, flex: 1 },
 });

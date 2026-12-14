@@ -12,13 +12,12 @@ export function UpgradeHintCard({ onPreview }: UpgradeHintCardProps) {
     <View style={styles.card}>
       <Text style={styles.title}>Premium preview</Text>
       <Text style={styles.body}>
-        Premium preview is designed for more language choices, expanded learning tools, and stronger
-        profile visibility.
+        Compare language limits. Premium preview supports up to 2 native and 3 learning languages.
       </Text>
       <Text style={styles.note}>Payments are not enabled in this preview build yet.</Text>
       <View style={styles.action}>
         <AppButton
-          title="Preview Premium"
+          title="Purchase availability"
           onPress={onPreview ?? (() => undefined)}
           variant="secondary"
         />
