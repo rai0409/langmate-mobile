@@ -36,6 +36,23 @@ async function check(name, promise, allowed) {
   console.log(`PASS ${name}`);
 }
 
+await check(
+  'unaccepted avatar upload denied',
+  uploadBytes(ref(storage(ALICE), path()), bytes(), jpeg()),
+  false,
+);
+await testEnv.withSecurityRulesDisabled(async (context) => {
+  const version = 'ja-2026-12-14-draft1';
+  for (const uid of [ALICE, BOB])
+    await setDoc(doc(context.firestore(), 'policyReceipts', uid, 'versions', version), {
+      version,
+      uid,
+      adult: true,
+      status: 'draft',
+      acceptedAt: new Date(),
+      hash: '9e14948e9fd0b9feef7fee5e028cb606b1c868083121df83d794e0218ab1d60c',
+    });
+});
 await check('unauthenticated read denied', getBytes(ref(anonymous(), path())), false);
 await check(
   'unauthenticated upload denied',

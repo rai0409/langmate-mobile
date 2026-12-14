@@ -44,7 +44,12 @@ service cloud.firestore {
       return !exists(path) || permitted(get(path).data, uid);
     }
     function activeAccount() {
-      return safetyAccount() && unrestricted(request.auth.uid);
+      return safetyAccount() && unrestricted(request.auth.uid) && eligible(request.auth.uid);
+    }
+    function eligible(uid) {
+      let d = get(/databases/$(database)/documents/policyReceipts/$(uid)/versions/ja-2026-12-14-draft1).data;
+      return d.uid == uid && d.adult == true && d.status == 'draft' && d.acceptedAt is timestamp
+        && d.version == 'ja-2026-12-14-draft1' && d.hash == '9e14948e9fd0b9feef7fee5e028cb606b1c868083121df83d794e0218ab1d60c';
     }
     function safetyAccount() {
       return request.auth != null && canUseAccount(request.auth.uid);
@@ -73,6 +78,17 @@ service cloud.firestore {
     // profiles/{uid} — main profile, always keyed by the auth uid.
     // ----------------------------------------------------------
     match /profiles/{uid} {
+      function premium() {
+        let d = get(/databases/$(database)/documents/entitlements/$(uid)).data;
+        return d.uid == uid && d.active == true && d.plan == 'premium' && d.expiresAt is timestamp && d.expiresAt > request.time;
+      }
+      function languages(d) {
+        let n = d.get('nativeLangs', [d.nativeLang]);
+        let t = d.get('targetLangs', [d.targetLang]);
+        return d.nativeLang is string && d.targetLang is string && n[0] == d.nativeLang && t[0] == d.targetLang
+          && (n.size() < 2 || n[1] is string) && (t.size() < 2 || t[1] is string) && (t.size() < 3 || t[2] is string)
+          && (n.size() == 1 && t.size() == 1 || premium());
+      }
       function validProfile() {
         return request.resource.data.keys().hasOnly([
             'uid', 'displayName', 'avatarUrl', 'photoURL', 'photoUpdatedAt',
@@ -104,12 +120,12 @@ service cloud.firestore {
       }
       // Owner reads own profile; any signed-in user reads discoverable ones.
       allow read: if activeAccount()
-        && (request.auth.uid == uid || (resource.data.isDiscoverable == true && unrestricted(uid) && canUseAccount(uid)));
+        && (request.auth.uid == uid || (resource.data.isDiscoverable == true && eligible(uid) && unrestricted(uid) && canUseAccount(uid)));
       // Only the owner may write, and the embedded uid must match the doc id
       // (covers both create and the merge-based edit-profile update).
       allow create, update: if activeAccount()
         && request.auth.uid == uid
-        && validProfile();
+        && validProfile() && languages(request.resource.data);
       allow delete: if false;
     }
 

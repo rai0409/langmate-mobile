@@ -6,7 +6,7 @@ import { callSafety } from '../repositories/callSafety';
 import { getConfiguredDb } from '../repositories/firestoreHelpers';
 import { blockUser, reportUser } from '../repositories/safetyRepository';
 
-type Summary = { action: string; generation: number; until: number | null };
+type Summary = { accepted?: boolean; action: string; generation: number; until: number | null };
 export function useSafety(uid?: string, session = 0) {
   const [result, setResult] = useState<{ uid: string; session: number; state: Summary } | null>(
     null,
@@ -33,7 +33,7 @@ export function useSafety(uid?: string, session = 0) {
         if (latest === attempt) latest++;
       }, 10000);
       try {
-        const state = (await callSafety(owner, { kind: 'summary' })) as Summary;
+        const state = (await callSafety(owner, { kind: 'access' })) as Summary;
         if (mounted && latest === attempt) {
           clearTimeout(expiry);
           if (
@@ -63,6 +63,7 @@ export function useSafety(uid?: string, session = 0) {
 }
 export function SafetyScreen({
   state,
+  children,
   onDelete,
   onContinue,
   fixedTarget,
@@ -71,6 +72,7 @@ export function SafetyScreen({
   fixedTarget?: string;
   evidence?: { matchId: string; messageId: string };
   state: Summary;
+  children?: React.ReactNode;
   onDelete: () => void;
   onContinue?: () => void;
 }) {
@@ -133,6 +135,7 @@ export function SafetyScreen({
               ? 'Could not verify account status. Retrying…'
               : 'Account status · ' + state.action}
       </Text>
+      {children}
       {state.until && <Text>Until {new Date(state.until).toLocaleString()}</Text>}
       {state.action === 'restrict' && (
         <Text>Discovery, chat, profile changes and notifications are paused.</Text>
@@ -146,7 +149,7 @@ export function SafetyScreen({
           value={text}
           onChangeText={setText}
         />
-        {state.generation > 0 && (
+        {state.generation > 0 && state.action !== 'none' && (
           <Button
             title="Submit appeal"
             disabled={busy || !text.trim()}

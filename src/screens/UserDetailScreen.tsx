@@ -16,7 +16,9 @@ import { createMatchIfMutualConnect } from '../repositories/matchRepository';
 import { blockUser, reportUser } from '../repositories/safetyRepository';
 import { createSwipe } from '../repositories/swipeRepository';
 import { colors, radius, spacing, typography } from '../theme/theme';
-import type { ReportReason } from '../types/domain';
+import { useCurrentProfile } from '../context/ProfileContext';
+import { calculateMatchScore } from '../services/matchingService';
+import type { Profile, ReportReason } from '../types/domain';
 import type { RootStackParamList } from '../types/navigation';
 import { getErrorMessage } from '../utils/errorMessage';
 import { logDevError } from '../utils/logging';
@@ -38,8 +40,9 @@ const REPORT_REASONS: { value: ReportReason; label: string }[] = [
 ];
 
 export function UserDetailScreen({ route }: Props) {
-  const { profile, scoreResult, isPreview } = route.params;
-  const { currentUser } = useAuth();
+  const { profile: initial, isPreview } = route.params;
+  const { currentUser, sessionGeneration } = useAuth();
+  const { profile: viewer } = useCurrentProfile();
   const [busy, setBusy] = useState(false);
   const [showReportForm, setShowReportForm] = useState(false);
   const [reportReason, setReportReason] = useState<ReportReason>('spam');
@@ -50,20 +53,22 @@ export function UserDetailScreen({ route }: Props) {
   const [isBlocked, setIsBlocked] = useState(false);
 
   const owner = route.params.discoveryOwner;
-  const key = JSON.stringify([owner, currentUser?.uid, profile.uid]);
-  const [approved, setApproved] = useState<string | null>(null);
+  const key = JSON.stringify([owner, currentUser?.uid, sessionGeneration, initial.uid]);
+  const [result, setResult] = useState<{ key: string; profile?: Profile } | null>(null);
   useEffect(() => {
     if (isPreview || !currentUser || (owner && owner !== currentUser.uid)) return;
     let active = true;
     let generation = 0;
     const verify = async () => {
       const version = ++generation;
-      setApproved(null);
+      setResult(null);
       try {
-        const page = await discoverPage(null, profile.uid);
-        if (active && version === generation && page.profiles.some((p) => p.uid === profile.uid))
-          setApproved(key);
+        const page = await discoverPage(null, initial.uid);
+        if (active && version === generation)
+          setResult({ key, profile: page.profiles.find((p) => p.uid === initial.uid) });
       } catch (error) {
+        if (!active || version !== generation) return;
+        setResult({ key });
         logDevError('UserDetail.verify', error);
       }
     };
@@ -73,15 +78,20 @@ export function UserDetailScreen({ route }: Props) {
       active = false;
       clearInterval(timer);
     };
-  }, [currentUser, owner, key, profile.uid, isPreview]);
-  if (!isPreview && approved !== key)
+  }, [currentUser, owner, key, initial.uid, isPreview]);
+  const profile = isPreview ? initial : result?.key === key ? result.profile : undefined;
+  if (!profile)
     return (
       <>
-        <Text>Profile unavailable</Text>
+        <Text>
+          {currentUser && (!owner || owner === currentUser.uid) && result?.key !== key
+            ? 'Loading profile...'
+            : 'Profile unavailable'}
+        </Text>
         {currentUser && (!owner || owner === currentUser.uid) && hasFirebaseConfig() && (
           <SafetyScreen
             key={key}
-            fixedTarget={profile.uid}
+            fixedTarget={initial.uid}
             state={{ action: 'none', generation: 0, until: null }}
             onDelete={() => {}}
           />
@@ -89,6 +99,11 @@ export function UserDetailScreen({ route }: Props) {
       </>
     );
 
+  const scoreResult = isPreview
+    ? route.params.scoreResult
+    : viewer && viewer.uid === currentUser?.uid
+      ? calculateMatchScore(viewer, profile)
+      : null;
   // Preview/mock profiles must never produce Firestore writes: every action
   // below goes through this guard before touching a repository.
   const guardWrites = (): boolean => {
@@ -214,18 +229,20 @@ export function UserDetailScreen({ route }: Props) {
           </View>
         </View>
 
-        <View style={styles.scoreCard}>
-          {scoreResult.score !== null ? (
-            <Text style={styles.score}>Match score: {scoreResult.score}</Text>
-          ) : (
-            <Text style={styles.score}>Needs more profile data</Text>
-          )}
-          <Text style={styles.scoreCaption}>Why this profile was recommended</Text>
-          <MatchReasonList
-            reasons={scoreResult.whyMatched}
-            missingFields={scoreResult.missingFields}
-          />
-        </View>
+        {scoreResult && (
+          <View style={styles.scoreCard}>
+            {scoreResult.score !== null ? (
+              <Text style={styles.score}>Match score: {scoreResult.score}</Text>
+            ) : (
+              <Text style={styles.score}>Needs more profile data</Text>
+            )}
+            <Text style={styles.scoreCaption}>Why this profile was recommended</Text>
+            <MatchReasonList
+              reasons={scoreResult.whyMatched}
+              missingFields={scoreResult.missingFields}
+            />
+          </View>
+        )}
       </View>
 
       <Section title="Languages">

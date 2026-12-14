@@ -1,3 +1,4 @@
+import { PolicyPanel } from '../components/PolicyPanel';
 import React, { useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '../components/AppButton';
@@ -52,6 +53,7 @@ export function AuthScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView contentContainerStyle={styles.content}>
+        <PolicyPanel />
         <Text style={styles.logo}>LangMate</Text>
         <Text style={styles.tagline}>Find a partner. Teach your language. Learn theirs.</Text>
 

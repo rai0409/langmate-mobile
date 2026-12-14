@@ -39,6 +39,7 @@ const tx = {
   },
 };
 const mocks = {
+  './policy': { accepted: async () => true },
   './verifiedCaller': { verifiedCaller: async () => ({ uid: 'b' }) },
   './accountAccess': { accountsAvailable: async () => true },
   'firebase-functions/v2/https': { onCall: (_, f) => f },

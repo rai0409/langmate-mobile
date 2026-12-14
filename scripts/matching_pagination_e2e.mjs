@@ -21,13 +21,37 @@ const response = await fetch(
 );
 assert.ok(response.ok);
 const { idToken, localId: uid } = await response.json();
+async function agree(owner) {
+  const { version, hash } = require('./lib/policy');
+  await require('./lib/safety').safetyOperation(db, owner, {
+    kind: 'acceptPolicy',
+    adult: true,
+    agree: true,
+    version,
+    hash,
+  });
+}
+await agree(uid);
 const request = (data) => ({ data, auth: { uid }, rawRequest: { get: () => 'Bearer ' + idToken } });
 const fixed = Timestamp.fromMillis(1000000);
 async function seed(collection, count, make) {
   for (let offset = 0; offset < count; offset += 200) {
     const batch = db.batch();
-    for (let i = offset; i < Math.min(offset + 200, count); i++)
-      batch.create(collection.doc('p' + String(i).padStart(4, '0')), make(i));
+    for (let i = offset; i < Math.min(offset + 200, count); i++) {
+      const id = 'p' + String(i).padStart(4, '0');
+      batch.create(collection.doc(id), make(i));
+      if (collection.id === 'profiles') {
+        const { receipt, version, hash } = require('./lib/policy');
+        batch.create(receipt(db, id), {
+          uid: id,
+          version,
+          hash,
+          status: 'draft',
+          adult: true,
+          acceptedAt: Timestamp.now(),
+        });
+      }
+    }
     await batch.commit();
   }
 }
@@ -176,6 +200,7 @@ const app = clientApp({ apiKey: 'demo', projectId: 'demo-langmate' }, 'paginatio
 const auth = initializeAuth(app);
 connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
 const actor = (await signInAnonymously(auth)).user.uid;
+await agree(actor);
 const store = client.getFirestore(app);
 client.connectFirestoreEmulator(store, '127.0.0.1', 8080);
 const bridge = (owner) => ({
@@ -283,6 +308,7 @@ const secondApp = clientApp({ apiKey: 'demo', projectId: 'demo-langmate' }, 'sec
 const secondAuth = initializeAuth(secondApp);
 connectAuthEmulator(secondAuth, 'http://127.0.0.1:9099', { disableWarnings: true });
 const secondUid = (await signInAnonymously(secondAuth)).user.uid;
+await agree(secondUid);
 const secondStore = client.getFirestore(secondApp);
 client.connectFirestoreEmulator(secondStore, '127.0.0.1', 8080);
 const other = repository('messageRepository', {

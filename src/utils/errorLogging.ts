@@ -32,6 +32,7 @@ const SENSITIVE_KEY_PATTERNS = [
   /appId/i,
   /measurementId/i,
   /email/i,
+  /uid|name|phone|address|message|text|details|evidence|photo|url|body|location|bio|report|authorization/i,
 ];
 const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
 const SENSITIVE_ASSIGNMENT_PATTERN =
@@ -172,6 +173,10 @@ function isSensitiveKey(key: string): boolean {
 function sanitizeString(value: string): string {
   const redacted = value
     .replace(EMAIL_PATTERN, REDACTED)
+    .replace(
+      /https?:\/\/\S+|Bearer\s+\S+|Expo(?:nent)?PushToken\[[^\]]+\]|\+?\d[\d ()-]{7,}\d/gi,
+      REDACTED,
+    )
     .replace(SENSITIVE_ASSIGNMENT_PATTERN, (_match, key) => `${key}: ${REDACTED}`);
   return redacted.length > 160 ? `${redacted.slice(0, 157)}...` : redacted;
 }
@@ -231,7 +236,10 @@ export function logAppError(
 ): AppErrorDiagnostic {
   const diagnostic = getDeveloperDiagnostic(error, context, metadata);
   if (__DEV__) {
-    console.warn('[LangMate:error]', diagnostic);
+    console.warn('[Pairchi:error]', {
+      category: diagnostic.category,
+      timestamp: diagnostic.timestamp,
+    });
   }
   return diagnostic;
 }

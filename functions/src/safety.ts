@@ -1,3 +1,4 @@
+import { accept, accepted } from './policy';
 import { createHash } from 'node:crypto';
 import {
   FieldValue,
@@ -165,13 +166,18 @@ async function submit(db: Firestore, tx: Transaction, uid: string, d: Input) {
 export async function safetyOperation(db: Firestore, uid: string, d: Input) {
   return db.runTransaction(async (tx) => {
     requireValid(await intakeAvailable(db, tx, uid), 'permission-denied');
+    if (d.kind === 'acceptPolicy') {
+      fields(d, ['kind', 'version', 'hash', 'adult', 'agree']);
+      return accept(db, tx, uid, d);
+    }
     if (d.kind === 'report') return submit(db, tx, uid, d);
-    if (d.kind === 'summary' || d.kind === 'appeal') {
+    if (d.kind === 'access' || d.kind === 'summary' || d.kind === 'appeal') {
       const status = (await tx.get(db.doc('userModerationStatus/' + uid))).data();
       const action = effectiveAction(status, uid);
-      if (d.kind === 'summary') {
+      if (d.kind === 'access' || d.kind === 'summary') {
         fields(d, ['kind']);
         return {
+          ...(d.kind === 'access' ? { accepted: await accepted(db, tx, uid) } : {}),
           action,
           generation: status?.generation ?? 0,
           until: status?.until instanceof Timestamp ? status.until.toMillis() : null,
@@ -212,6 +218,7 @@ export async function safetyOperation(db: Firestore, uid: string, d: Input) {
       });
       return { caseId: ref.id };
     }
+    requireValid(await accepted(db, tx, uid), 'permission-denied');
     const swipe = d.kind === 'swipe';
     requireValid(swipe || d.kind === 'message');
     fields(d, swipe ? ['kind', 'target', 'action'] : ['kind', 'matchId', 'messageId', 'text']);
@@ -282,6 +289,10 @@ export const safety = onCall(async (request) => {
   const { uid } = await verifiedCaller(request);
   fields(request.data, [
     'actor',
+    'version',
+    'hash',
+    'adult',
+    'agree',
     'kind',
     'target',
     'action',

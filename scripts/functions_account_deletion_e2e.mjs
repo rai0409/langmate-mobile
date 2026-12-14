@@ -696,6 +696,11 @@ await assert.rejects(submit({ generation: null }), { code: 'functions/unauthenti
 const email = 'lifecycle@example.test';
 const password = 'fixture-' + crypto.randomUUID();
 const { user } = await createUserWithEmailAndPassword(authClient, email, password);
+const { version, hash } = await import('../functions/lib/policy.js');
+await httpsCallable(
+  fn,
+  'safety',
+)({ actor: user.uid, kind: 'acceptPolicy', version, hash, adult: true, agree: true });
 const ref = db.collection('accountDeletionRequests').doc(user.uid);
 await assert.rejects(submit({ uid: other, generation: null }), {
   code: 'functions/permission-denied',

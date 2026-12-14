@@ -76,6 +76,22 @@ const profile = (uid, isDiscoverable) => ({
   updatedAt: new Date(),
 });
 
+const policyVersion = 'ja-2026-12-14-draft1';
+const record = (uid) => ({
+  uid,
+  adult: true,
+  version: policyVersion,
+  status: 'draft',
+  hash: '9e14948e9fd0b9feef7fee5e028cb606b1c868083121df83d794e0218ab1d60c',
+  acceptedAt: new Date(),
+});
+const receipt = (db, uid) => doc(db, 'policyReceipts', uid, 'versions', policyVersion);
+async function resetEligibleUsers() {
+  await testEnv.clearFirestore();
+  await seed((db) =>
+    Promise.all([ALICE, BOB, CAROL].map((uid) => setDoc(receipt(db, uid), record(uid)))),
+  );
+}
 async function seed(fn) {
   await testEnv.withSecurityRulesDisabled(async (ctx) => fn(ctx.firestore()));
 }
@@ -84,7 +100,7 @@ async function seed(fn) {
 // profiles
 // =========================================================
 console.log('profiles:');
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 await seed(async (db) => {
   await setDoc(doc(db, 'profiles', BOB), profile(BOB, true)); // discoverable
   await setDoc(doc(db, 'profiles', CAROL), profile(CAROL, false)); // not discoverable
@@ -168,7 +184,7 @@ await check('unauthenticated cannot read profile', 'deny', getDoc(doc(anonDb(), 
 // swipes
 // =========================================================
 console.log('swipes:');
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 await seed(async (db) => {
   await setDoc(doc(db, 'swipes', `${ALICE}_${BOB}`), {
     fromUid: ALICE,
@@ -251,7 +267,7 @@ await check(
 // matches
 // =========================================================
 console.log('matches:');
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 const M1 = `${ALICE}_${BOB}`;
 await seed(async (db) => {
   await setDoc(doc(db, 'matches', M1), {
@@ -332,7 +348,7 @@ await check('client cannot delete a match', 'deny', deleteDoc(doc(aliceDb(), 'ma
 // messages (subcollection of matches/M1, members alice+bob)
 // =========================================================
 console.log('messages:');
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 await seed(async (db) => {
   await setDoc(doc(db, 'matches', M1), {
     matchId: M1,
@@ -479,7 +495,7 @@ for (const fault of ['id', 'text', 'sender', 'time', 'two messages']) {
 // block enforcement for Connect, chat writes, and summaries
 // =========================================================
 console.log('block enforcement:');
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 await seed(async (db) => {
   await setDoc(doc(db, 'matches', M1), {
     matchId: M1,
@@ -601,7 +617,7 @@ await check(
   getDocs(collection(bobDb(), 'matches', M1, 'messages')),
 );
 
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 await seed(async (db) => {
   await setDoc(doc(db, 'matches', M1), {
     matchId: M1,
@@ -652,7 +668,7 @@ for (const [name, db, fromUid, toUid] of [
 // memberStates (subcollection of matches/M1, members alice+bob)
 // =========================================================
 console.log('memberStates:');
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 await seed(async (db) => {
   await setDoc(doc(db, 'matches', M1), {
     matchId: M1,
@@ -766,7 +782,7 @@ await check(
 // entitlements
 // =========================================================
 console.log('entitlements:');
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 await seed(async (db) => {
   await setDoc(doc(db, 'entitlements', ALICE), {
     plan: 'premium',
@@ -798,7 +814,7 @@ await check(
 // blocks
 // =========================================================
 console.log('blocks:');
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 const BLOCK_ID = `${ALICE}_${BOB}`;
 await seed(async (db) => {
   await setDoc(doc(db, 'blocks', BLOCK_ID), {
@@ -848,7 +864,7 @@ await check(
 // reports
 // =========================================================
 console.log('reports:');
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 await seed(async (db) => {
   await setDoc(doc(db, 'reports', 'seed1'), {
     reporterUid: ALICE,
@@ -926,7 +942,7 @@ await check('normal user cannot list reports', 'deny', getDocs(collection(aliceD
 // admin-only moderation collections
 // =========================================================
 console.log('moderation:');
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 await seed(async (db) => {
   await setDoc(doc(db, 'reportReviews', 'seed1'), {
     reportId: 'seed1',
@@ -1035,7 +1051,7 @@ await check(
 // account deletion requests
 // =========================================================
 console.log('accountDeletionRequests:');
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 await seed(async (db) => {
   await setDoc(doc(db, 'accountDeletionRequests', BOB), {
     uid: BOB,
@@ -1185,7 +1201,7 @@ for (const path of [
   await check('T04 server state ' + path, 'deny', setDoc(doc(aliceDb(), path), { status: 'sent' }));
 }
 console.log('pushTokens:');
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 const pushToken = (uid, deviceId, extra = {}) => ({
   uid,
   token: 'ExponentPushToken[not-a-real-token]',
@@ -1271,7 +1287,7 @@ await check(
 );
 
 // =========================================================
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 const session = aliceDb();
 const ownerProfile = doc(session, 'profiles', ALICE);
 const intake = {
@@ -1420,7 +1436,7 @@ for (const name of [
   await check(name + ' private', 'deny', getDoc(ref));
   await check(name + ' protected', 'deny', setDoc(ref, { active: true }));
 }
-await testEnv.clearFirestore();
+await resetEligibleUsers();
 await seed((db) => setDoc(doc(db, 'profiles', ALICE), profile(ALICE, true)));
 const offline = aliceDb();
 await disableNetwork(offline);
@@ -1448,6 +1464,53 @@ await check(
     createdAt: new Date(),
   }),
 );
+await testEnv.clearFirestore();
+const fresh = aliceDb();
+const save = (data) => setDoc(doc(fresh, 'profiles', ALICE), { ...profile(ALICE, true), ...data });
+await check('no consent profile', 'deny', save({}));
+await check(
+  'cannot self attest by direct write',
+  'deny',
+  setDoc(receipt(fresh, ALICE), record(ALICE)),
+);
+await check(
+  'no consent allows block',
+  'allow',
+  setDoc(doc(fresh, 'blocks', 'alice_bob'), {
+    blockerUid: ALICE,
+    blockedUid: BOB,
+    createdAt: serverTimestamp(),
+  }),
+);
+for (const patch of [{ adult: false }, { hash: 'stale' }, { uid: BOB }, { version: 'old' }]) {
+  await seed((db) => setDoc(receipt(db, ALICE), { ...record(ALICE), ...patch }));
+  await check('invalid policy ' + Object.keys(patch)[0], 'deny', save({}));
+}
+await seed((db) => setDoc(receipt(db, ALICE), record(ALICE)));
+await check('receipt immutable', 'deny', deleteDoc(receipt(fresh, ALICE)));
+const extra = { nativeLangs: ['ja', 'fr'], targetLangs: ['en', 'ko', 'de'] };
+await check('free cannot use paid capacity', 'deny', save(extra));
+await check('alias cannot bypass limit', 'deny', save({ nativeLangs: ['fr'] }));
+const grant = {
+  uid: ALICE,
+  active: true,
+  plan: 'premium',
+  expiresAt: new Date(Date.now() + 3600000),
+};
+for (const patch of [
+  { active: false },
+  { uid: BOB },
+  { expiresAt: new Date(1) },
+  { expiresAt: null },
+  {},
+]) {
+  await seed((db) => setDoc(doc(db, 'entitlements', ALICE), { ...grant, ...patch }));
+  await check(
+    'premium checks ' + JSON.stringify(patch),
+    Object.keys(patch).length ? 'deny' : 'allow',
+    save(extra),
+  );
+}
 await testEnv.cleanup();
 console.log(`\nRules tests: ${passed} passed, ${failed} failed`);
 if (failed > 0) {

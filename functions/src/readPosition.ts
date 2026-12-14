@@ -1,3 +1,4 @@
+import { accepted } from './policy';
 import { verifiedCaller } from './verifiedCaller';
 import { FieldPath, FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
@@ -16,6 +17,8 @@ export const acknowledgeChat = onCall({ region: 'asia-northeast1' }, async (requ
   const db = getFirestore();
   const match = db.collection('matches').doc(matchId);
   return db.runTransaction(async (tx) => {
+    if (!(await accepted(db, tx, uid)))
+      throw new HttpsError('permission-denied', 'Access required.');
     const members = (await tx.get(match)).get('memberUids');
     if (
       !Array.isArray(members) ||

@@ -10,7 +10,7 @@ const pass = ({ children }) => children;
 const native = new Proxy({}, { get: (_, name) => String(name) });
 let uid = 'first';
 let sessionGeneration = 1,
-  summary = { action: 'none', generation: 0, until: null };
+  summary = { accepted: true, action: 'none', generation: 0, until: null };
 let access, profile, observed;
 const subscriptions = (record) => (id, next, error) => {
   const listener = { id, next, error, closed: false };
@@ -184,7 +184,7 @@ const updateSummary = async (value) => {
   await act(() => tree.update(React.createElement(App)));
 };
 const safety = () => tree.root.findByType('SafetyScreen').props;
-const warning = { action: 'warn', generation: 1, until: null };
+const warning = { accepted: true, action: 'warn', generation: 1, until: null };
 await updateSummary(warning);
 await act(() => safety().onContinue());
 assert.ok(!has('SafetyScreen'));

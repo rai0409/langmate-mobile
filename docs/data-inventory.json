@@ -1,0 +1,16 @@
+{
+"disabled":["externalAI","ads","sale","billing","automaticTTL","analyticsExport"],
+"records":[
+{"source":"src/context/AuthContext.tsx","fields":"メール、認証、UID","purpose":"認証","retention":"本人・退会処理","transfer":"Firebase Auth"},
+{"source":"src/repositories/profileRepository.ts","fields":"表示名、言語、習熟度、国、自己紹介、関心、時間帯、写真URL","purpose":"公開設定に応じた推薦","retention":"本人・退会処理","transfer":"Firestore、閲覧者"},
+{"source":"storage.rules","fields":"プロフィールJPEG","purpose":"プロフィール表示","retention":"本人・退会処理、URL別確認","transfer":"Storage、閲覧者"},
+{"source":"functions/src/safety.ts","fields":"意思、会話、送信時刻、利用枠、通報原本・参照、異議","purpose":"マッチ、交流、濫用防止","retention":"共有・安全・利用枠別管理","transfer":"Firestore、会話当事者、許可担当者"},
+{"source":"functions/src/unread.ts","fields":"会員状態、未読、既読、要約","purpose":"会話継続","retention":"共有・退会時個別照合","transfer":"Firestore、参加者"},
+{"source":"functions/src/moderation.ts","fields":"役割、審査、処分、監査、証拠参照","purpose":"独立審査と監査","retention":"安全・法的保全","transfer":"Firestore、許可担当者"},
+{"source":"src/repositories/safetyRepository.ts","fields":"ブロック当事者","purpose":"接触防止","retention":"安全・関係保護","transfer":"Firestore"},
+{"source":"functions/src/pushProcessor.ts","fields":"端末情報、トークン、配送状態、チケット","purpose":"通知と再送抑止","retention":"退会処理と非識別証拠","transfer":"模擬配送限定、実Expo/APNs/FCM停止"},
+{"source":"functions/src/policy.ts","fields":"UID、18歳以上申告、文書版・ハッシュ、同意時刻、権利・期限","purpose":"資格、同意証跡、権利管理","retention":"証拠・権利別照合","transfer":"Firestore"},
+{"source":"functions/src/accountDeletionFinalization.ts","fields":"退会世代、処理結果、外部状態","purpose":"競合防止と照合","retention":"監査・未決範囲あり","transfer":"Firestore"},
+{"source":"src/utils/errorLogging.ts","fields":"分類、時刻","purpose":"障害解析","retention":"開発端末のみ","transfer":"外部出力なし"},
+{"source":"functions/src/aggregate.ts","fields":"合成UID、マッチ種別→概数","purpose":"集計手法検証","retention":"メモリ内","transfer":"なし"}
+]}
