@@ -14,6 +14,8 @@ interface AppButtonProps {
 export function AppButton({ title, onPress, variant = 'primary', disabled }: AppButtonProps) {
   return (
     <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !!disabled }}
       onPress={onPress}
       disabled={disabled}
       style={({ pressed }) => [
@@ -30,6 +32,7 @@ export function AppButton({ title, onPress, variant = 'primary', disabled }: App
 
 const styles = StyleSheet.create({
   base: {
+    minHeight: 44,
     paddingVertical: spacing.md,
     paddingHorizontal: spacing.lg,
     borderRadius: radius.md,
@@ -58,6 +61,7 @@ const styles = StyleSheet.create({
   },
   text: {
     ...typography.button,
+    textAlign: 'center',
   },
 });
 

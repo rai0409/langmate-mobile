@@ -1,3 +1,4 @@
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { PolicyPanel } from '../components/PolicyPanel';
 import React, { useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -13,7 +14,8 @@ export function AuthScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<'login' | 'signup' | null>(null);
+  const busy = pending !== null;
 
   const validate = (): boolean => {
     if (!email.trim()) {
@@ -32,7 +34,7 @@ export function AuthScreen() {
   const handle = async (action: 'login' | 'signup') => {
     setError(null);
     if (!validate()) return;
-    setBusy(true);
+    setPending(action);
     try {
       if (action === 'login') {
         await signIn(email, password);
@@ -43,54 +45,65 @@ export function AuthScreen() {
       logAppError('auth_screen_submit_failed', e, { action });
       setError(errorMessage(e));
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.screen}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
-      <ScrollView contentContainerStyle={styles.content}>
-        <PolicyPanel />
-        <Text style={styles.logo}>LangMate</Text>
-        <Text style={styles.tagline}>Find a partner. Teach your language. Learn theirs.</Text>
+    <SafeAreaView style={styles.screen}>
+      <KeyboardAvoidingView
+        style={styles.screen}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+          <Text style={styles.logo}>Pairchi</Text>
+          <Text style={styles.tagline}>Find a language partner and practice together.</Text>
 
-        <AppTextInput
-          label="Email"
-          value={email}
-          onChangeText={setEmail}
-          placeholder="you@example.com"
-          autoCapitalize="none"
-          keyboardType="email-address"
-        />
-        <AppTextInput
-          label="Password"
-          value={password}
-          onChangeText={setPassword}
-          placeholder="At least 6 characters"
-          secureTextEntry
-        />
-
-        {error ? <Text style={styles.error}>{error}</Text> : null}
-
-        <View style={styles.buttons}>
-          <AppButton
-            title={busy ? 'Please wait...' : 'Login'}
-            onPress={() => handle('login')}
-            disabled={busy}
+          <AppTextInput
+            editable={!busy}
+            label="Email"
+            value={email}
+            onChangeText={setEmail}
+            placeholder="you@example.com"
+            autoCapitalize="none"
+            keyboardType="email-address"
           />
-          <View style={styles.buttonGap} />
-          <AppButton
-            title={busy ? 'Please wait...' : 'Signup'}
-            onPress={() => handle('signup')}
-            variant="secondary"
-            disabled={busy}
+          <AppTextInput
+            editable={!busy}
+            label="Password"
+            value={password}
+            onChangeText={setPassword}
+            placeholder="At least 6 characters"
+            secureTextEntry
           />
-        </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
+
+          {error ? (
+            <Text accessibilityRole="alert" style={styles.error}>
+              {error}
+            </Text>
+          ) : null}
+
+          <Text style={typography.caption}>
+            18+ only · Review the draft policies below before creating an account.
+          </Text>
+          <View style={styles.buttons}>
+            <AppButton
+              title={pending === 'login' ? 'Signing in…' : 'Sign in'}
+              onPress={() => handle('login')}
+              disabled={busy}
+            />
+            <View style={styles.buttonGap} />
+            <AppButton
+              title={pending === 'signup' ? 'Creating account…' : 'Create account'}
+              onPress={() => handle('signup')}
+              variant="secondary"
+              disabled={busy}
+            />
+          </View>
+          <PolicyPanel />
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
@@ -101,6 +114,9 @@ const styles = StyleSheet.create({
   },
   content: {
     flexGrow: 1,
+    width: '100%',
+    maxWidth: 520,
+    alignSelf: 'center',
     justifyContent: 'center',
     padding: spacing.xl,
   },

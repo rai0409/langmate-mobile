@@ -1,9 +1,10 @@
 import React from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
-import { colors, radius, spacing, typography } from '../theme/theme';
+import { colors, fieldStyle, spacing, typography } from '../theme/theme';
 
 interface AppTextInputProps {
   label: string;
+  editable?: boolean;
   value: string;
   onChangeText: (text: string) => void;
   placeholder?: string;
@@ -16,6 +17,7 @@ interface AppTextInputProps {
 
 export function AppTextInput({
   label,
+  editable,
   value,
   onChangeText,
   placeholder,
@@ -29,6 +31,8 @@ export function AppTextInput({
     <View style={styles.container}>
       <Text style={styles.label}>{label}</Text>
       <TextInput
+        editable={editable}
+        accessibilityLabel={label}
         style={[styles.input, multiline && styles.multiline, !!error && styles.inputError]}
         value={value}
         onChangeText={onChangeText}
@@ -39,7 +43,11 @@ export function AppTextInput({
         autoCapitalize={autoCapitalize}
         keyboardType={keyboardType}
       />
-      {error ? <Text style={styles.error}>{error}</Text> : null}
+      {error ? (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {error}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -54,15 +62,7 @@ const styles = StyleSheet.create({
     marginBottom: spacing.xs,
     color: colors.text,
   },
-  input: {
-    ...typography.body,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm + 2,
-  },
+  input: fieldStyle,
   multiline: {
     minHeight: 96,
     textAlignVertical: 'top',

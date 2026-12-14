@@ -42,7 +42,7 @@ const mocks = {
   '@react-navigation/native': { NavigationContainer: pass },
   '@react-navigation/native-stack': { createNativeStackNavigator: navigation },
   '@react-navigation/bottom-tabs': { createBottomTabNavigator: navigation },
-  'react-native-safe-area-context': { SafeAreaProvider: pass },
+  'react-native-safe-area-context': { SafeAreaProvider: pass, SafeAreaView: pass },
   'expo-status-bar': { StatusBar: () => null },
   AuthContext: {
     AuthProvider: pass,

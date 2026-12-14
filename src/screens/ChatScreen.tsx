@@ -14,7 +14,8 @@ import {
   View,
 } from 'react-native';
 import { AppButton } from '../components/AppButton';
-import { LearningSupportBar } from '../components/LearningSupportBar';
+import { useHeaderHeight } from '@react-navigation/elements';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProfileAvatar } from '../components/ProfileAvatar';
 import { MESSAGE_TEXT_MAX } from '../config/inputLimits';
 import { useAuth } from '../context/AuthContext';
@@ -69,7 +70,8 @@ function ChatSession({ route, navigation }: Props) {
     restoredAttempt.current = undefined;
     setDraft('');
   }, [sendKey, uncertainSends]);
-  const [supportNote, setSupportNote] = useState<string | null>(null);
+  const headerHeight = useHeaderHeight();
+  const { bottom } = useSafeAreaInsets();
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -400,12 +402,14 @@ function ChatSession({ route, navigation }: Props) {
   };
 
   const inputDisabled = Boolean(blockedMessage) || sending;
+  const sendDisabled = inputDisabled || !draft.trim();
+  const sendTitle = sending ? 'Sending…' : restoredAttempt.current ? 'Retry' : 'Send';
 
   return (
     <KeyboardAvoidingView
       style={styles.screen}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 88 : 0}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? headerHeight : 0}
     >
       {selected && (
         <>
@@ -446,6 +450,7 @@ function ChatSession({ route, navigation }: Props) {
               <Text style={isMine ? styles.textMine : styles.textTheirs}>{item.text}</Text>
               {!isMine && partnerUid && item.fromUid === partnerUid && item.id && !cached && (
                 <AppButton
+                  variant="ghost"
                   title="Report message"
                   onPress={() => setSelected({ target: item.fromUid, messageId: item.id! })}
                 />
@@ -475,7 +480,14 @@ function ChatSession({ route, navigation }: Props) {
         <AppButton title="Retry read receipt" onPress={() => setReadRetry((n) => n + 1)} />
       ) : null}
       {loadError ? (
-        <AppButton title="Chat unavailable · Retry" onPress={() => setEpoch((v) => v + 1)} />
+        <AppButton
+          title="Chat unavailable · Retry"
+          onPress={() => {
+            setCached(true);
+            setLoadError(null);
+            setEpoch((v) => v + 1);
+          }}
+        />
       ) : cached ? (
         <Text>Waiting for server connection…</Text>
       ) : null}
@@ -485,15 +497,20 @@ function ChatSession({ route, navigation }: Props) {
           <Text style={styles.blockedNoticeText}>{blockedMessage}</Text>
         </View>
       ) : null}
-      {sendError ? <Text style={styles.loadError}>{sendError}</Text> : null}
+      {sendError ? (
+        <Text accessibilityRole="alert" style={styles.loadError}>
+          {sendError}
+        </Text>
+      ) : null}
 
       {restoredAttempt.current && !sending ? (
         <View>
           <Text>
-            Confirm this send in chat history. Retry reuses its ID. Restarting the app clears this
-            draft.
+            Send unconfirmed. Check history first. Retry uses the same message ID. Restarting clears
+            this draft.
           </Text>
           <AppButton
+            variant="secondary"
             title="I checked history · Dismiss draft"
             onPress={() => {
               if (uncertainSends.get(sendKey) === restoredAttempt.current)
@@ -505,29 +522,10 @@ function ChatSession({ route, navigation }: Props) {
           />
         </View>
       ) : null}
-      {supportNote ? (
-        <Pressable style={styles.supportNote} onPress={() => setSupportNote(null)}>
-          <Text style={styles.supportNoteText}>{supportNote}</Text>
-          <Text style={styles.supportNoteDismiss}>Tap to dismiss</Text>
-        </Pressable>
-      ) : null}
-
-      <View style={styles.inputArea}>
-        <LearningSupportBar
-          onTranslate={() =>
-            setSupportNote('Translation preview will appear here. Real AI is not connected yet.')
-          }
-          onCorrect={() =>
-            setSupportNote('Correction preview will appear here. Real AI is not connected yet.')
-          }
-          onSuggestReply={() =>
-            !inputDisabled &&
-            !restoredAttempt.current &&
-            setDraft('That sounds interesting! Could you tell me more?')
-          }
-        />
+      <View style={[styles.inputArea, { paddingBottom: Math.max(bottom, spacing.md) }]}>
         <View style={styles.inputRow}>
           <TextInput
+            accessibilityLabel="Message"
             style={[styles.input, inputDisabled && styles.inputDisabled]}
             value={draft}
             onChangeText={setDraft}
@@ -537,15 +535,18 @@ function ChatSession({ route, navigation }: Props) {
             multiline
           />
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={sendTitle}
+            accessibilityState={{ disabled: sendDisabled, busy: sending }}
             onPress={send}
-            disabled={inputDisabled}
+            disabled={sendDisabled}
             style={({ pressed }) => [
               styles.sendButton,
               pressed && styles.sendPressed,
-              inputDisabled && styles.sendDisabled,
+              sendDisabled && styles.sendDisabled,
             ]}
           >
-            <Text style={styles.sendText}>{sending ? 'Sending...' : 'Send'}</Text>
+            <Text style={styles.sendText}>{sendTitle}</Text>
           </Pressable>
         </View>
       </View>
@@ -647,23 +648,9 @@ const styles = StyleSheet.create({
     ...typography.body,
     color: colors.danger,
   },
-  supportNote: {
-    marginHorizontal: spacing.lg,
-    marginBottom: spacing.sm,
-    backgroundColor: colors.accentSoft,
-    borderRadius: radius.md,
-    padding: spacing.md,
-  },
-  supportNoteText: {
-    ...typography.body,
-  },
-  supportNoteDismiss: {
-    ...typography.caption,
-    marginTop: spacing.xs,
-  },
   inputArea: {
     paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.lg,
+    paddingTop: spacing.sm,
     backgroundColor: colors.background,
     borderTopWidth: 1,
     borderTopColor: colors.border,
@@ -682,13 +669,17 @@ const styles = StyleSheet.create({
     borderRadius: radius.lg,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
-    maxHeight: 120,
+    minHeight: 46,
+    maxHeight: 110,
   },
   inputDisabled: {
     backgroundColor: colors.chipBg,
     color: colors.textMuted,
   },
   sendButton: {
+    minHeight: 46,
+    justifyContent: 'center',
+    maxWidth: '45%',
     backgroundColor: colors.primary,
     borderRadius: radius.lg,
     paddingHorizontal: spacing.lg,

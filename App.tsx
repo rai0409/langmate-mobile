@@ -9,7 +9,7 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import React from 'react';
 import { Button, Text } from 'react-native';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaView, SafeAreaProvider } from 'react-native-safe-area-context';
 import { LoadingScreen } from './src/components/LoadingScreen';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { PushTokenRegistration } from './src/context/PushTokenRegistration';
@@ -75,15 +75,24 @@ function MainTabsContent() {
   );
 }
 
-function EditProfileScreen() {
+function EditProfileScreen({
+  navigation,
+}: NativeStackScreenProps<RootStackParamList, 'EditProfile'>) {
   const { profile } = useCurrentProfile();
-  return <OnboardingScreen existingProfile={profile} />;
+  return (
+    <OnboardingScreen
+      existingProfile={profile}
+      onSaved={() => {
+        if (navigation.isFocused()) navigation.goBack();
+      }}
+    />
+  );
 }
 
 function ProfileEntry({ navigation }: NativeStackScreenProps<RootStackParamList, 'ProfileEntry'>) {
   const { profile, profileLoading, status, retry } = useCurrentProfile();
   return (
-    <>
+    <SafeAreaView style={{ flex: 1 }}>
       <Button title="Delete account" onPress={() => navigation.navigate('AccountDeletion')} />
       {status === 'error' || status === 'restricted' ? (
         <Button
@@ -97,7 +106,7 @@ function ProfileEntry({ navigation }: NativeStackScreenProps<RootStackParamList,
       ) : (
         <OnboardingScreen existingProfile={profile} />
       )}
-    </>
+    </SafeAreaView>
   );
 }
 

@@ -1,3 +1,4 @@
+import { fieldStyle } from '../theme/theme';
 import React, { useEffect, useState } from 'react';
 import { ScrollView, Text, TextInput } from 'react-native';
 import { EmailAuthProvider, reauthenticateWithCredential } from 'firebase/auth';
@@ -63,7 +64,11 @@ export function AccountDeletionScreen() {
       .finally(() => setBusy(false));
   };
   return (
-    <ScrollView contentContainerStyle={{ padding: 24, gap: 16 }}>
+    <ScrollView
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={{ padding: 24, gap: 16 }}
+    >
       <Text>Delete account</Text>
       {failed ? (
         <>
@@ -102,8 +107,16 @@ export function AccountDeletionScreen() {
             {request ? 'Deletion request cancelled. ' : 'No deletion request. '}Type DELETE and
             re-enter your password.
           </Text>
-          <TextInput placeholder="DELETE" value={confirmation} onChangeText={setConfirmation} />
           <TextInput
+            style={fieldStyle}
+            accessibilityLabel="DELETE"
+            placeholder="DELETE"
+            value={confirmation}
+            onChangeText={setConfirmation}
+          />
+          <TextInput
+            style={fieldStyle}
+            accessibilityLabel="Password"
             placeholder="Password"
             secureTextEntry
             value={password}

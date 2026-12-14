@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { colors, spacing, typography } from '../theme/theme';
 import { AppButton } from './AppButton';
 
@@ -12,7 +12,7 @@ interface EmptyStateProps {
 
 export function EmptyState({ title, message, actionTitle, onAction }: EmptyStateProps) {
   return (
-    <View style={styles.container}>
+    <ScrollView contentContainerStyle={styles.container}>
       <Text style={styles.title}>{title}</Text>
       <Text style={styles.message}>{message}</Text>
       {actionTitle && onAction ? (
@@ -20,13 +20,13 @@ export function EmptyState({ title, message, actionTitle, onAction }: EmptyState
           <AppButton title={actionTitle} onPress={onAction} variant="secondary" />
         </View>
       ) : null}
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    flex: 1,
+    flexGrow: 1,
     alignItems: 'center',
     justifyContent: 'center',
     padding: spacing.xl,

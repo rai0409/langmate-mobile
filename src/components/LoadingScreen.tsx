@@ -6,7 +6,9 @@ export function LoadingScreen({ message = 'Loading...' }: { message?: string }) 
   return (
     <View style={styles.container}>
       <ActivityIndicator size="large" color={colors.primary} />
-      <Text style={styles.message}>{message}</Text>
+      <Text accessibilityLiveRegion="polite" style={styles.message}>
+        {message}
+      </Text>
     </View>
   );
 }

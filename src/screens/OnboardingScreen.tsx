@@ -164,11 +164,20 @@ export function OnboardingScreen({ existingProfile, onSaved }: OnboardingScreenP
   };
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+    <ScrollView
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
+      style={styles.screen}
+      contentContainerStyle={styles.content}
+    >
       <Text style={styles.title}>
         {existingProfile ? 'Edit your profile' : 'Set up your profile'}
       </Text>
-      <Text style={styles.subtitle}>This is how partners will discover you.</Text>
+      <Text style={styles.subtitle}>
+        {existingProfile
+          ? 'Update what language partners can see.'
+          : 'Save your profile to start finding language partners.'}
+      </Text>
 
       <View style={styles.planSummary}>
         <PlanBadge plan={plan} />
@@ -178,8 +187,7 @@ export function OnboardingScreen({ existingProfile, onSaved }: OnboardingScreenP
             : 'Free plan: 1 native language, 1 learning language.'}
         </Text>
         <Text style={styles.planSummaryMuted}>
-          Premium preview is read from your entitlement only. Payments are not enabled in this
-          preview build yet.
+          Your current plan sets your language limits. Purchases are unavailable.
         </Text>
       </View>
 
@@ -318,12 +326,18 @@ export function OnboardingScreen({ existingProfile, onSaved }: OnboardingScreenP
           <Text style={typography.caption}>Turn off to hide your profile from other learners.</Text>
         </View>
         <Switch
+          accessibilityLabel="Show me in Discover"
           value={isDiscoverable}
           onValueChange={setIsDiscoverable}
           trackColor={{ true: colors.accent, false: colors.border }}
         />
       </View>
 
+      {Object.keys(errors).length > 0 && (
+        <Text accessibilityRole="alert" style={styles.sectionError}>
+          Check the highlighted fields above, then save again.
+        </Text>
+      )}
       <AppButton title={busy ? 'Saving...' : 'Save profile'} onPress={save} disabled={busy} />
       <View style={styles.bottomSpace} />
     </ScrollView>
@@ -380,10 +394,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.text,
   },
-  sectionError: {
-    ...typography.caption,
-    color: colors.danger,
-  },
+  sectionError: { marginBottom: spacing.sm, ...typography.caption, color: colors.danger },
   chipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',

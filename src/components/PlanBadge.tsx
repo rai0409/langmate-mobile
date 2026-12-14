@@ -13,7 +13,7 @@ export function PlanBadge({ plan }: PlanBadgeProps) {
   return (
     <View style={[styles.badge, isPremium ? styles.premium : styles.free]}>
       <Text style={[styles.text, isPremium ? styles.premiumText : styles.freeText]}>
-        {isPremium ? 'Premium' : 'Free'}
+        {isPremium ? 'Premium preview' : 'Free'}
       </Text>
     </View>
   );

@@ -12,8 +12,10 @@ export function Chip({ label, selected, onPress }: ChipProps) {
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole={onPress ? 'button' : undefined}
+      accessibilityState={onPress ? { selected: !!selected } : undefined}
       disabled={!onPress}
-      style={[styles.chip, selected && styles.selected]}
+      style={[styles.chip, onPress && styles.touch, selected && styles.selected]}
     >
       <Text style={[styles.label, selected && styles.selectedLabel]}>{label}</Text>
     </Pressable>
@@ -21,7 +23,9 @@ export function Chip({ label, selected, onPress }: ChipProps) {
 }
 
 const styles = StyleSheet.create({
+  touch: { minHeight: 44, minWidth: 44, justifyContent: 'center' },
   chip: {
+    maxWidth: '95%',
     backgroundColor: colors.chipBg,
     borderRadius: radius.pill,
     borderWidth: 1,

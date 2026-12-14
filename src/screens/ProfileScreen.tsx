@@ -105,7 +105,6 @@ export function ProfileScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <PolicyPanel />
       <View style={styles.header}>
         <ProfileAvatar profile={profile} name={profile?.displayName ?? 'Your profile'} size={96} />
         <Text style={styles.name}>{profile?.displayName ?? 'Your profile'}</Text>
@@ -114,6 +113,12 @@ export function ProfileScreen() {
           <PlanBadge plan={plan} />
         </View>
         <View style={styles.photoAction}>
+          <AppButton
+            title="Edit profile"
+            onPress={() => navigation.navigate('EditProfile')}
+            disabled={signingOut || uploadingPhoto}
+          />
+          <View style={styles.gap} />
           <AppButton
             title={uploadingPhoto ? 'Uploading...' : 'Change Photo'}
             onPress={handlePickPhoto}
@@ -174,8 +179,9 @@ export function ProfileScreen() {
         </View>
       ) : null}
 
+      <PolicyPanel />
       <View style={styles.sessionCard}>
-        <Text style={styles.sessionTitle}>QA / debug account</Text>
+        <Text style={styles.sessionTitle}>Signed-in account</Text>
         <Text style={styles.sessionEmail}>{signedInLabel}</Text>
         <Text style={styles.uidLabel}>UID</Text>
         <Text style={styles.uidValue}>{signedInUid}</Text>
@@ -183,21 +189,14 @@ export function ProfileScreen() {
 
       <View style={styles.actions}>
         <AppButton
-          title="Edit Profile"
-          onPress={() => navigation.navigate('EditProfile')}
-          variant="secondary"
-          disabled={signingOut}
-        />
-        <View style={styles.gap} />
-        <AppButton
-          title="Delete Account"
+          title="Manage account deletion"
           onPress={() => navigation.navigate('AccountDeletion')}
           variant="danger"
           disabled={signingOut}
         />
         <View style={styles.gap} />
         <AppButton
-          title={signingOut ? 'Signing out...' : 'Logout'}
+          title={signingOut ? 'Signing out...' : 'Sign out'}
           onPress={handleSignOut}
           variant="danger"
           disabled={signingOut}
@@ -282,6 +281,8 @@ const styles = StyleSheet.create({
     marginBottom: spacing.lg,
   },
   row: {
+    flexWrap: 'wrap',
+    columnGap: spacing.sm,
     flexDirection: 'row',
     justifyContent: 'space-between',
     marginBottom: spacing.sm,
