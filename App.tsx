@@ -1,3 +1,4 @@
+import { PolicyPanel } from './src/components/PolicyPanel';
 import { SafetyScreen, useSafety } from './src/screens/SafetyScreen';
 import { NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -110,8 +111,10 @@ function AppFlow() {
     state?.generation,
     state?.action,
   ]);
-  const restricted = state?.action !== 'none' && !(state?.action === 'warn' && ack === key);
-  const { profile, profileLoading } = useCurrentProfile();
+  const restricted =
+    state?.accepted !== true ||
+    (state?.action !== 'none' && !(state?.action === 'warn' && ack === key));
+  const { profile, profileLoading, retry } = useCurrentProfile();
 
   if (!hasFirebaseConfig()) {
     return <SetupRequiredScreen />;
@@ -133,9 +136,16 @@ function AppFlow() {
                 <SafetyScreen
                   key={key}
                   state={state ?? { action: 'checking', generation: 0, until: null }}
-                  onContinue={state?.action === 'warn' ? () => setAck(key) : undefined}
+                  onContinue={
+                    state?.accepted && state?.action === 'warn' ? () => setAck(key) : undefined
+                  }
                   onDelete={() => navigation.navigate('AccountDeletion')}
-                />
+                >
+                  <PolicyPanel
+                    uid={currentUser.uid}
+                    onAccepted={state?.accepted === false ? retry : undefined}
+                  />
+                </SafetyScreen>
               )}
             </Stack.Screen>
           ) : profileLoading || !isProfileComplete(profile) ? (

@@ -56,6 +56,8 @@ export interface Match {
 }
 
 export interface Entitlement {
+  uid?: string;
+  expiresAt?: unknown;
   plan: Plan;
   active: boolean;
   updatedAt?: unknown;

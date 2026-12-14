@@ -195,6 +195,8 @@ jobs:
         run: |
           npm run test:moderation
           npm run test:moderation-r1
+          npm run test:operations
+          node scripts/operations.test.mjs
           node scripts/moderation_ui.test.mjs
 
   web-build:

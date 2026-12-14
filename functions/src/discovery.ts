@@ -1,3 +1,4 @@
+import { accepted, premium, receipt, validReceipt } from './policy';
 import { normal } from './moderationPolicy';
 import { verifiedCaller } from './verifiedCaller';
 import { FieldPath, getFirestore } from 'firebase-admin/firestore';
@@ -22,7 +23,7 @@ export const discoverPage = onCall({ region: 'asia-northeast1' }, async (request
   const db = getFirestore();
   return db.runTransaction(
     async (tx) => {
-      if (!(await accountsAvailable(db, tx, uid)))
+      if (!(await accountsAvailable(db, tx, uid)) || !(await accepted(db, tx, uid)))
         throw new HttpsError('permission-denied', 'Account unavailable.');
       const ordered = db
         .collection('profiles')
@@ -63,15 +64,26 @@ export const discoverPage = onCall({ region: 'asia-northeast1' }, async (request
         db.doc(`swipes/${uid}_${id}`),
         db.doc(`accountDeletionRequests/${id}`),
         db.doc(`userModerationStatus/${id}`),
+        receipt(db, id),
       ]);
+      const expanded = candidates.filter(
+        (doc) => doc.get('nativeLangs')?.length > 1 || doc.get('targetLangs')?.length > 1,
+      );
+      const grants = expanded.length
+        ? await tx.getAll(...expanded.map((doc) => db.doc('entitlements/' + doc.id)))
+        : [];
+      const paid = new Set(
+        grants.filter((doc) => premium(doc.data(), doc.id)).map((doc) => doc.id),
+      );
       const snapshots = checks.length ? await tx.getAll(...checks) : [];
       for (const [index, profile] of candidates.entries()) {
         const target = profile.id;
-        const [outgoing, incoming, swipe, deletion, moderation] = snapshots.slice(
-          index * 5,
-          index * 5 + 5,
+        const [outgoing, incoming, swipe, deletion, moderation, ack] = snapshots.slice(
+          index * 6,
+          index * 6 + 6,
         );
         if (
+          !validReceipt(ack.data(), target) ||
           !normal(moderation.data(), target) ||
           outgoing.exists ||
           incoming.exists ||
@@ -81,6 +93,10 @@ export const discoverPage = onCall({ region: 'asia-northeast1' }, async (request
           continue;
         // Only return public fields consumed by the profile and matching UI.
         const data = profile.data();
+        if ((data.nativeLangs?.length > 1 || data.targetLangs?.length > 1) && !paid.has(target)) {
+          data.nativeLangs = [data.nativeLang].filter(Boolean);
+          data.targetLangs = [data.targetLang].filter(Boolean);
+        }
         const publicFields = [
           'displayName',
           'avatarUrl',

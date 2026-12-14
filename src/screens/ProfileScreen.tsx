@@ -1,3 +1,4 @@
+import { PolicyPanel } from '../components/PolicyPanel';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as ImagePicker from 'expo-image-picker';
@@ -104,6 +105,7 @@ export function ProfileScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      <PolicyPanel />
       <View style={styles.header}>
         <ProfileAvatar profile={profile} name={profile?.displayName ?? 'Your profile'} size={96} />
         <Text style={styles.name}>{profile?.displayName ?? 'Your profile'}</Text>

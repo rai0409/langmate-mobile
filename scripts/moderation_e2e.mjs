@@ -34,6 +34,10 @@ const token = await (
   })
 ).json();
 const uid = token.localId;
+for (const user of [uid, 'subject', 'rateconnect', 'ratemessage']) {
+  const { version, hash } = r('./lib/policy');
+  await call(user, { kind: 'acceptPolicy', adult: true, agree: true, version, hash });
+}
 const request = (data) => ({
   data,
   auth: { uid },

@@ -162,6 +162,7 @@ export async function reconcileDeletion(event: DocumentSnapshot, previousRun?: s
   if (start !== 'started') return start;
   const prefix = 'profilePhotos/' + uid + '/';
   const results: Record<string, Observation> = {};
+  results.policyReceiptRetention = 'scope_undecided';
   results.moderationRetention = 'scope_undecided';
   for (const [collection, field] of [
     ['reports', 'reporterUid'],

@@ -37,7 +37,13 @@ service firebase.storage {
       return !firestore.exists(path) || permitted(firestore.get(path).data, uid);
     }
     function activeAccount() {
-      return request.auth != null && canUseAccount(request.auth.uid);
+      return request.auth != null && canUseAccount(request.auth.uid) && eligible(request.auth.uid);
+    }
+
+    function eligible(uid) {
+      let d = firestore.get(/databases/(default)/documents/policyReceipts/$(uid)/versions/ja-2026-12-14-draft1).data;
+      return d.uid == uid && d.adult == true && d.status == 'draft' && d.acceptedAt is timestamp
+        && d.version == 'ja-2026-12-14-draft1' && d.hash == '9e14948e9fd0b9feef7fee5e028cb606b1c868083121df83d794e0218ab1d60c';
     }
 
     function validAvatarUpload() {
@@ -48,7 +54,7 @@ service firebase.storage {
 
     match /profilePhotos/{uid}/avatar.jpg {
       // Profile screens are available only after authentication.
-      allow read: if activeAccount() && canUseAccount(uid);
+      allow read: if activeAccount() && canUseAccount(uid) && eligible(uid);
       allow create, update: if activeAccount()
         && request.auth.uid == uid
         && validAvatarUpload();

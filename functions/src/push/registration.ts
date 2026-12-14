@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { accepted } from '../policy';
 import { verifiedCaller } from '../verifiedCaller';
 import { accountsAvailable, intakeAvailable } from '../accountAccess';
 import { localRuntime } from '../config/isolation';
@@ -119,5 +120,10 @@ export async function applyRegistration(
 export const updatePushRegistration = onCall(async (request) => {
   if (!localRuntime()) throw new HttpsError('failed-precondition', 'Registration is closed.');
   const caller = await verifiedCaller(request);
+  if (
+    request.data?.action === 'register' &&
+    !(await getFirestore().runTransaction((tx) => accepted(getFirestore(), tx, caller.uid)))
+  )
+    throw new HttpsError('permission-denied', 'Access required.');
   return applyRegistration(getFirestore(), caller.uid, request.data, caller.auth_time);
 });
