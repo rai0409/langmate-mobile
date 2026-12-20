@@ -1,3 +1,4 @@
+import { seedCurrentConsent } from './consent_fixture.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,6 +11,7 @@ const { FakePushProvider } = r('./lib/push/fakeProvider');
 assert.ok(r('./lib/config/isolation').localRuntime());
 initializeApp({ projectId: 'demo-langmate' });
 const db = getFirestore();
+await seedCurrentConsent(db, 'sender', 'r2');
 const queue = db.collection('notificationOutbox');
 const baseline = process.env.R2_BASELINE === '1';
 const past = Timestamp.fromMillis(0);

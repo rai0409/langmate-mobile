@@ -1,3 +1,4 @@
+import { seedCurrentConsent } from './consent_fixture.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { randomBytes } from 'node:crypto';
@@ -12,6 +13,7 @@ const { normalizeReceipt, ExpoPushProvider } = require('./lib/push/expoProvider'
 assert.ok(localRuntime());
 initializeApp({ projectId: 'demo-langmate' });
 const db = getFirestore();
+await seedCurrentConsent(db, 's', 'r', 'u', 'other', 'x');
 const queue = db.collection('notificationOutbox');
 const epoch = Timestamp.fromMillis(0);
 const fake = new FakePushProvider('success');

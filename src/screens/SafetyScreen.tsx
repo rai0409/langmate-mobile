@@ -1,3 +1,4 @@
+import { getRetryLimitMessage } from '../utils/retryLimit';
 import { fieldStyle } from '../theme/theme';
 import React, { useState, useEffect } from 'react';
 import { Button, Text, TextInput, View, ScrollView } from 'react-native';
@@ -105,7 +106,6 @@ export function SafetyScreen({
       if (key === reportKey) setSent(key);
       setNotice('Request received.');
     } catch (e) {
-      const message = e instanceof Error ? e.message : '';
       const rejected = [
         'invalid-argument',
         'permission-denied',
@@ -114,11 +114,10 @@ export function SafetyScreen({
       ].includes((e as { code?: string })?.code ?? '');
       if (rejected) pending.current.delete(key);
       setNotice(
-        message.startsWith('Limit reached')
-          ? message
-          : rejected
+        getRetryLimitMessage(e) ??
+          (rejected
             ? 'Request rejected. Check your details.'
-            : 'Result unknown. Retry with the same details.',
+            : 'Result unknown. Retry with the same details.'),
       );
     } finally {
       locked.current = false;

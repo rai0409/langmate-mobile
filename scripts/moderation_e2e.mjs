@@ -1,3 +1,4 @@
+import { seedCurrentConsent } from './consent_fixture.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
@@ -6,6 +7,12 @@ assert.ok(r('./lib/config/isolation').localRuntime());
 r('firebase-admin/app').initializeApp({ projectId: 'demo-langmate' });
 const { getFirestore, Timestamp, Transaction } = r('firebase-admin/firestore');
 const db = getFirestore();
+await seedCurrentConsent(
+  db,
+  'subject2',
+  'peer',
+  ...Array.from({ length: 32 }, (_, i) => 'contact' + (i + 1)),
+);
 const { safetyOperation, safety, consume, digest } = r('./lib/safety');
 const { review, moderate } = r('./lib/moderation');
 const { effectiveAction } = r('./lib/moderationPolicy');

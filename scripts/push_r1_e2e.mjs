@@ -1,3 +1,4 @@
+import { seedCurrentConsent } from './consent_fixture.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -15,6 +16,16 @@ const db = getFirestore(),
   base = process.env.R1_BASELINE === '1',
   epoch = Timestamp.fromMillis(0),
   fake = new FakePushProvider('success');
+await seedCurrentConsent(
+  db,
+  'sender',
+  'generation',
+  'mixed-block',
+  'mixed-deletion',
+  'continuity',
+  'three',
+  'bulk',
+);
 const log = (id, data) => console.log(id, JSON.stringify(data));
 async function registration(uid, i, seq = 1, token = 'initial', action = 'register', authTime) {
   const secret = createHash('sha256')

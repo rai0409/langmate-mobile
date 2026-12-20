@@ -13,39 +13,18 @@ export type AppErrorCategory =
 
 export interface AppErrorDiagnostic {
   category: AppErrorCategory;
-  context?: string;
-  code?: string;
-  name?: string;
-  message?: string;
-  metadata?: Record<string, unknown>;
   timestamp: string;
 }
 
-const REDACTED = '[redacted]';
-const SENSITIVE_KEY_PATTERNS = [
-  /password/i,
-  /token/i,
-  /secret/i,
-  /apiKey/i,
-  /authDomain/i,
-  /projectId/i,
-  /appId/i,
-  /measurementId/i,
-  /email/i,
-  /uid|name|phone|address|message|text|details|evidence|photo|url|body|location|bio|report|authorization/i,
-];
-const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
-const SENSITIVE_ASSIGNMENT_PATTERN =
-  /(password|token|secret|apiKey|authDomain|projectId|appId|measurementId)\s*[:=]\s*[^,\s}]+/gi;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
 function getStringField(error: unknown, field: string): string | undefined {
-  if (!isRecord(error)) return undefined;
-  const value = error[field];
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  if (typeof error !== 'object' || error === null) return undefined;
+  try {
+    const value = (error as Record<string, unknown>)[field];
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  } catch {
+    // An opaque error may expose a throwing getter.
+    return undefined;
+  }
 }
 
 function getErrorCode(error: unknown): string | undefined {
@@ -53,12 +32,10 @@ function getErrorCode(error: unknown): string | undefined {
 }
 
 function getErrorName(error: unknown): string | undefined {
-  if (error instanceof Error && error.name) return error.name;
   return getStringField(error, 'name');
 }
 
 function getRawErrorMessage(error: unknown): string | undefined {
-  if (error instanceof Error && error.message) return error.message;
   if (typeof error === 'string' && error.trim()) return error.trim();
   return getStringField(error, 'message');
 }
@@ -139,6 +116,14 @@ export function classifyError(error: unknown): AppErrorCategory {
   return 'unknown';
 }
 
+// Keep these local repository prompts in sync with config/inputLimits.
+// Classification can be triggered by untrusted text, so never echo it.
+const VALIDATION_PROMPTS = [
+  'Message text is empty. Write something before sending.',
+  'Message text must be 2000 characters or fewer.',
+  'Report details must be 2000 characters or fewer.',
+];
+
 export function getSafeErrorMessage(error: unknown): string {
   switch (classifyError(error)) {
     case 'invalid_credentials':
@@ -159,72 +144,25 @@ export function getSafeErrorMessage(error: unknown): string {
       return 'The request timed out. Please try again.';
     case 'network':
       return 'Network connection failed. Please check your connection.';
-    case 'validation':
-      return getRawErrorMessage(error) ?? 'Please check the entered information.';
+    case 'validation': {
+      const message = getRawErrorMessage(error);
+      const prompt = VALIDATION_PROMPTS.find((value) => value === message);
+      if (prompt) return prompt;
+      return 'Please check the entered information.';
+    }
     case 'unknown':
       return 'Something went wrong. Please try again.';
   }
 }
 
-function isSensitiveKey(key: string): boolean {
-  return SENSITIVE_KEY_PATTERNS.some((pattern) => pattern.test(key));
-}
-
-function sanitizeString(value: string): string {
-  const redacted = value
-    .replace(EMAIL_PATTERN, REDACTED)
-    .replace(
-      /https?:\/\/\S+|Bearer\s+\S+|Expo(?:nent)?PushToken\[[^\]]+\]|\+?\d[\d ()-]{7,}\d/gi,
-      REDACTED,
-    )
-    .replace(SENSITIVE_ASSIGNMENT_PATTERN, (_match, key) => `${key}: ${REDACTED}`);
-  return redacted.length > 160 ? `${redacted.slice(0, 157)}...` : redacted;
-}
-
-function sanitizeValue(value: unknown, depth: number): unknown {
-  if (depth > 3) return '[truncated]';
-  if (value === null || typeof value === 'number' || typeof value === 'boolean') {
-    return value;
-  }
-  if (typeof value === 'string') {
-    return sanitizeString(value);
-  }
-  if (Array.isArray(value)) {
-    return value.slice(0, 10).map((item) => sanitizeValue(item, depth + 1));
-  }
-  if (isRecord(value)) {
-    const sanitized: Record<string, unknown> = {};
-    for (const [key, fieldValue] of Object.entries(value).slice(0, 20)) {
-      sanitized[key] = isSensitiveKey(key) ? REDACTED : sanitizeValue(fieldValue, depth + 1);
-    }
-    return sanitized;
-  }
-  return String(value);
-}
-
-function sanitizeMetadata(metadata?: Record<string, unknown>): Record<string, unknown> | undefined {
-  if (!metadata) return undefined;
-  return sanitizeValue(metadata, 0) as Record<string, unknown>;
-}
-
-function getSafeDiagnosticMessage(error: unknown): string | undefined {
-  const message = getRawErrorMessage(error);
-  if (!message) return undefined;
-  return sanitizeString(message);
-}
-
+// Preserve the caller signature without traversing optional untrusted data.
 export function getDeveloperDiagnostic(
   error: unknown,
-  context?: string,
-  metadata?: Record<string, unknown>,
+  _context?: string,
+  _metadata?: Record<string, unknown>,
 ): AppErrorDiagnostic {
   return {
     category: classifyError(error),
-    context,
-    code: getErrorCode(error),
-    name: getErrorName(error),
-    message: getSafeDiagnosticMessage(error),
-    metadata: sanitizeMetadata(metadata),
     timestamp: new Date().toISOString(),
   };
 }

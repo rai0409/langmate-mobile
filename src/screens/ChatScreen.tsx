@@ -2,7 +2,7 @@ import { SafetyScreen } from './SafetyScreen';
 import { compareFirestoreIds } from '../utils/firestoreOrder';
 import { useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   FlatList,
   KeyboardAvoidingView,
@@ -18,7 +18,7 @@ import { useHeaderHeight } from '@react-navigation/elements';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProfileAvatar } from '../components/ProfileAvatar';
 import { MESSAGE_TEXT_MAX } from '../config/inputLimits';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, type SendAttempts } from '../context/AuthContext';
 import { useCurrentProfile } from '../context/ProfileContext';
 import { hasFirebaseConfig } from '../firebase/config';
 import { getMatch } from '../repositories/matchRepository';
@@ -42,6 +42,16 @@ import { notify } from '../utils/notify';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Chat'>;
 
+// AuthProvider replaces this Map on every auth/deletion generation, including same-UID login.
+// Pending requests can outlive a screen. Only live subscribers should receive UI updates.
+type SendFailure = { message: string; definitive: boolean };
+type SendListener = (key: string, failure?: SendFailure) => void;
+const sendListeners = new WeakMap<SendAttempts, Set<SendListener>>();
+
+function publishSend(attempts: SendAttempts, key: string, failure?: SendFailure) {
+  sendListeners.get(attempts)?.forEach((listener) => listener(key, failure));
+}
+
 export function ChatScreen(props: Props) {
   const { currentUser, sendAttempts } = useAuth();
   const generation = useRef({ attempts: sendAttempts, value: 0 });
@@ -63,12 +73,15 @@ function ChatSession({ route, navigation }: Props) {
   const { profile: currentProfile } = useCurrentProfile();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const sendKey = JSON.stringify([currentUser?.uid, matchId]);
-  const restoredAttempt = useRef(uncertainSends.get(sendKey));
-  const [draft, setDraft] = useState(() => restoredAttempt.current?.text ?? '');
+  const [attempt, setAttempt] = useState(() => uncertainSends.get(sendKey));
+  const [composition, setDraft] = useState('');
+  const draft = attempt?.text ?? composition;
+  const mounted = useRef(false);
   const invalidateSend = useCallback(() => {
+    if (!mounted.current) return;
     uncertainSends.delete(sendKey);
-    restoredAttempt.current = undefined;
     setDraft('');
+    publishSend(uncertainSends, sendKey);
   }, [sendKey, uncertainSends]);
   const headerHeight = useHeaderHeight();
   const { bottom } = useSafeAreaInsets();
@@ -82,7 +95,31 @@ function ChatSession({ route, navigation }: Props) {
   const [blockedMessage, setBlockedMessage] = useState<string | null>(null);
   const listRef = useRef<FlatList<ChatMessage>>(null);
 
-  const sendLocked = useRef(false);
+  useLayoutEffect(() => {
+    const listeners = sendListeners.get(uncertainSends) ?? new Set<SendListener>();
+    sendListeners.set(uncertainSends, listeners);
+    const update: SendListener = (key, failure) => {
+      if (key !== sendKey) return;
+      setAttempt(uncertainSends.get(key));
+      setSending(false);
+      setSendError(failure?.message ?? null);
+      if (!failure) return;
+      if (failure.definitive) notify('Messaging unavailable', failure.message);
+      else
+        notify(
+          'Send status unconfirmed',
+          'Check chat history before composing this message again. Retry here to reuse its message ID.',
+        );
+    };
+    mounted.current = true;
+    listeners.add(update);
+    // Also cover a response arriving between render and subscription.
+    update(sendKey);
+    return () => {
+      mounted.current = false;
+      listeners.delete(update);
+    };
+  }, [sendKey, uncertainSends]);
 
   const partnerName = partnerProfile?.displayName ?? routePartnerName ?? 'Language partner';
 
@@ -103,7 +140,7 @@ function ChatSession({ route, navigation }: Props) {
     const unsubscribe = listenMessages(
       matchId,
       (next, fromCache) => {
-        if (version !== generation.current) return;
+        if (!mounted.current || version !== generation.current) return;
         setCached(fromCache);
         if (fromCache) return;
         const gap =
@@ -130,7 +167,7 @@ function ChatSession({ route, navigation }: Props) {
         setLoadError(null);
       },
       (error) => {
-        if (version !== generation.current) return;
+        if (!mounted.current || version !== generation.current) return;
         if ((error as { code?: string }).code === 'permission-denied') invalidateSend();
         generation.current++;
         fetching.current = false;
@@ -155,7 +192,7 @@ function ChatSession({ route, navigation }: Props) {
     setLoadingOlder(true);
     try {
       const page = await olderMessages(matchId, messages[0]);
-      if (version !== generation.current) return;
+      if (!mounted.current || version !== generation.current) return;
       if (history !== historyVersion.current) return;
       setHasOlder(page.length === MESSAGES_QUERY_LIMIT);
       setHistoryError(false);
@@ -164,17 +201,21 @@ function ChatSession({ route, navigation }: Props) {
         return [...page.filter((m) => !known.has(m.id)), ...previous];
       });
     } catch (error) {
-      if (version !== generation.current) return;
+      if (!mounted.current || version !== generation.current) return;
       if ((error as { code?: string }).code === 'permission-denied') {
         invalidateSend();
         generation.current++;
+        fetching.current = false;
+        setLoadingOlder(false);
         setMessages([]);
         setHasOlder(false);
         setLoadError('Chat access unavailable.');
       } else setHistoryError(true);
     } finally {
-      fetching.current = false;
-      setLoadingOlder(false);
+      if (mounted.current && version === generation.current) {
+        fetching.current = false;
+        setLoadingOlder(false);
+      }
     }
   };
 
@@ -243,7 +284,7 @@ function ChatSession({ route, navigation }: Props) {
       } catch (e) {
         if (cancelled) return;
         logDevError('ChatScreen.partnerProfile', e);
-        setPartnerUid(null);
+        // A private profile does not invalidate membership or the block subscription.
         setPartnerProfile(null);
         setPartnerProfileError("Could not load this chat partner's profile.");
       }
@@ -258,9 +299,11 @@ function ChatSession({ route, navigation }: Props) {
       setBlockedMessage(null);
       return;
     }
+    let active = true;
     const unsubscribe = listenBlocksForUser(
       currentUser.uid,
       (blocks) => {
+        if (!active || !mounted.current) return;
         const blockSets = toBlockSets(currentUser.uid, blocks);
         if (isUidBlocked(blockSets, partnerUid)) invalidateSend();
         if (blockSets.blockedByMe.has(partnerUid)) {
@@ -274,13 +317,17 @@ function ChatSession({ route, navigation }: Props) {
         }
       },
       (error) => {
+        if (!active || !mounted.current) return;
         logDevError('ChatScreen.listenBlocks', error);
         setBlockedMessage(
           'Messaging is disabled for this match. Could not verify block status until you reopen this chat.',
         );
       },
     );
-    return unsubscribe;
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [currentUser, partnerUid, invalidateSend]);
 
   const openPartnerProfile = useCallback(() => {
@@ -328,6 +375,8 @@ function ChatSession({ route, navigation }: Props) {
   }, [navigation, openPartnerProfile, partnerName, partnerProfile]);
 
   const send = async () => {
+    // A second press in the same render sees the first operation already in the Map.
+    if (!mounted.current || sending || uncertainSends.get(sendKey) !== attempt) return;
     if (!currentUser) {
       notify('Not signed in', 'Please sign in again.');
       return;
@@ -336,7 +385,6 @@ function ChatSession({ route, navigation }: Props) {
       notify('Messaging disabled', blockedMessage);
       return;
     }
-    if (sendLocked.current) return;
     const text = draft.trim();
     if (!text) {
       setSendError('Write a message before sending.');
@@ -350,60 +398,37 @@ function ChatSession({ route, navigation }: Props) {
       setSendError('Check and resolve an earlier pending send first.');
       return;
     }
-    sendLocked.current = true;
-    setSending(true);
-    setSendError(null);
-    const previousAttempt = restoredAttempt.current ?? uncertainSends.get(sendKey);
-    let operation: typeof previousAttempt;
+    let operation: typeof attempt;
     try {
-      // fromUid is always the real authenticated uid — never a placeholder.
-      let attempt = previousAttempt;
-      if (attempt && attempt.text !== text) {
-        throw new Error('Resolve the previous message before changing its text.');
-      }
-      if (!attempt) {
-        attempt = { id: allocateMessageId(matchId), text };
-      }
-      operation = { ...attempt };
+      // Explicit retry keeps the message ID and immutable text but takes new ownership.
+      operation = { id: attempt?.id ?? allocateMessageId(matchId), text };
       uncertainSends.set(sendKey, operation);
-      restoredAttempt.current = operation;
-      await sendMessage(matchId, currentUser.uid, text, attempt.id);
-      if (uncertainSends.get(sendKey) !== operation) return;
-      uncertainSends.delete(sendKey);
-      restoredAttempt.current = undefined;
+      publishSend(uncertainSends, sendKey);
       setDraft('');
+      setSending(true);
+      await sendMessage(matchId, currentUser.uid, text, operation.id);
     } catch (e) {
       if (operation && uncertainSends.get(sendKey) !== operation) return;
       logDevError('ChatScreen.send', e);
-      const message = getErrorMessage(e);
-      setSendError(message);
-      if (
-        [
-          'permission-denied',
-          'unauthenticated',
-          'failed-precondition',
-          'already-exists',
-          'invalid-argument',
-        ].includes((e as { code?: string }).code ?? '')
-      ) {
-        uncertainSends.delete(sendKey);
-        restoredAttempt.current = undefined;
-        setDraft('');
-        notify('Messaging unavailable', message);
-      } else
-        notify(
-          'Send status unconfirmed',
-          'Check chat history before composing this message again. Retry here to reuse its message ID.',
-        );
-    } finally {
-      sendLocked.current = false;
-      setSending(false);
+      const definitive = [
+        'permission-denied',
+        'unauthenticated',
+        'failed-precondition',
+        'already-exists',
+        'invalid-argument',
+      ].includes((e as { code?: string } | null)?.code ?? '');
+      if (definitive) uncertainSends.delete(sendKey);
+      publishSend(uncertainSends, sendKey, { message: getErrorMessage(e), definitive });
+      return;
     }
+    if (uncertainSends.get(sendKey) !== operation) return;
+    uncertainSends.delete(sendKey);
+    publishSend(uncertainSends, sendKey);
   };
 
   const inputDisabled = Boolean(blockedMessage) || sending;
   const sendDisabled = inputDisabled || !draft.trim();
-  const sendTitle = sending ? 'Sending…' : restoredAttempt.current ? 'Retry' : 'Send';
+  const sendTitle = sending ? 'Sending…' : attempt ? 'Retry' : 'Send';
 
   return (
     <KeyboardAvoidingView
@@ -503,7 +528,7 @@ function ChatSession({ route, navigation }: Props) {
         </Text>
       ) : null}
 
-      {restoredAttempt.current && !sending ? (
+      {attempt && !sending ? (
         <View>
           <Text>
             Send unconfirmed. Check history first. Retry uses the same message ID. Restarting clears
@@ -513,11 +538,7 @@ function ChatSession({ route, navigation }: Props) {
             variant="secondary"
             title="I checked history · Dismiss draft"
             onPress={() => {
-              if (uncertainSends.get(sendKey) === restoredAttempt.current)
-                uncertainSends.delete(sendKey);
-              restoredAttempt.current = undefined;
-              setDraft('');
-              setSendError(null);
+              if (uncertainSends.get(sendKey) === attempt) invalidateSend();
             }}
           />
         </View>
@@ -528,8 +549,10 @@ function ChatSession({ route, navigation }: Props) {
             accessibilityLabel="Message"
             style={[styles.input, inputDisabled && styles.inputDisabled]}
             value={draft}
-            onChangeText={setDraft}
-            editable={!inputDisabled && !restoredAttempt.current}
+            onChangeText={(text) => {
+              if (mounted.current && !uncertainSends.has(sendKey) && !inputDisabled) setDraft(text);
+            }}
+            editable={!inputDisabled && !attempt}
             placeholder={blockedMessage ? 'Messaging is disabled' : 'Write a message...'}
             placeholderTextColor={colors.textMuted}
             multiline

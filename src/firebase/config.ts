@@ -40,20 +40,31 @@ function firebaseConfigError(): string | null {
     config?.ios?.bundleIdentifier === nativeId && config?.android?.package === nativeId;
   const identityMatches =
     Platform.OS === 'web'
-      ? config?.name === 'Pairchi Dev' &&
-        config.slug === 'pairchi' &&
-        config.scheme === 'pairchi.dev' &&
-        ((config.ios === undefined && config.android === undefined) || nativeIdentity)
+      ? (config?.ios === undefined && config?.android === undefined) || nativeIdentity
       : nativeIdentity;
   if (
     !config ||
+    config.name !== 'Pairchi Dev' ||
+    config.slug !== 'pairchi' ||
+    config.scheme !== 'pairchi.dev' ||
+    config.ios?.runtimeVersion ||
+    config.android?.runtimeVersion ||
+    config.updates?.enabled ||
+    config.updates?.url ||
+    config.runtimeVersion ||
+    config.ios?.googleServicesFile ||
+    config.android?.googleServicesFile ||
     config.extra?.environment !== target ||
     !identityMatches ||
     Constants.easConfig?.projectId ||
     config.extra?.eas?.projectId
   )
     return 'Development build identity mismatch.';
-  if (!['localhost', '127.0.0.1', '10.0.2.2'].includes(host)) return 'Invalid local emulator host.';
+  if (
+    !['localhost', '127.0.0.1'].includes(host) &&
+    !(Platform.OS === 'android' && host === '10.0.2.2')
+  )
+    return 'Invalid local emulator host.';
   for (const key of Object.keys(localOptions) as (keyof typeof localOptions)[])
     if (firebaseConfig[key] && firebaseConfig[key] !== localOptions[key])
       return 'Firebase configuration conflicts with the development emulator.';

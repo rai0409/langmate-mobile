@@ -1,4 +1,5 @@
 import { accountsAvailable } from './accountAccess';
+import { accepted } from './policy';
 import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 import { FieldValue, Timestamp, getFirestore } from 'firebase-admin/firestore';
 import {
@@ -54,12 +55,13 @@ export const incrementUnreadForMessage = onDocumentCreated(
       }
 
       const recipientUids = memberUids.filter((uid) => uid !== senderUid);
-      if (recipientUids.length !== 1) {
+      if (memberUids.length !== 2 || recipientUids.length !== 1) {
         return;
       }
 
       const recipientUid = recipientUids[0];
       if (!(await accountsAvailable(db, tx, senderUid, recipientUid))) return;
+      if (!(await accepted(db, tx, senderUid, recipientUid))) return;
       const stateRef = db.doc(`matches/${matchId}/memberStates/${recipientUid}`);
       const [state, outgoing, incoming, current] = await tx.getAll(
         stateRef,

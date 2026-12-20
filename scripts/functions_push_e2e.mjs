@@ -1,3 +1,4 @@
+import { seedCurrentConsent } from './consent_fixture.mjs';
 import { localRuntime } from '../functions/lib/config/isolation.js';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -14,6 +15,7 @@ if (!localRuntime()) throw new Error('Synthetic data requires the isolated emula
 initializeApp({ credential: applicationDefault(), projectId: 'demo-langmate' });
 const db = getFirestore();
 const recipient = 'functions-push-recipient';
+await seedCurrentConsent(db, 'functions-push-sender', recipient, 'no-token-user');
 const base = (id, retryCount = 0) => ({
   type: 'message_received',
   matchId: 'functions-push-match',

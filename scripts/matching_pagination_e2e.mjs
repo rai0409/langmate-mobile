@@ -32,6 +32,7 @@ async function agree(owner) {
   });
 }
 await agree(uid);
+await agree('partner');
 const request = (data) => ({ data, auth: { uid }, rawRequest: { get: () => 'Bearer ' + idToken } });
 const fixed = Timestamp.fromMillis(1000000);
 async function seed(collection, count, make) {
@@ -417,6 +418,7 @@ console.log(
 await assert.rejects(createSwipe(actor, actor, 'connect'));
 const { createMatchForMutualConnect } = await import('../functions/lib/matchCreation.js');
 const pairUids = ['simultaneous-a', 'simultaneous-b'];
+for (const member of pairUids) await agree(member);
 const directions = [pairUids, [...pairUids].reverse()];
 const swipeRefs = await Promise.all(
   directions.map(async ([fromUid, toUid]) => {

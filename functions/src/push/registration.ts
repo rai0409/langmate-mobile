@@ -56,6 +56,8 @@ export async function applyRegistration(
       if (!registering) return { status: 'account_closed' };
       throw new HttpsError('failed-precondition', 'Account unavailable.');
     }
+    if (registering && !(await accepted(db, tx, input.uid)))
+      throw new HttpsError('permission-denied', 'Access required.');
     const current = await tx.get(device);
     // A different authenticated account may drain a prior logout only with the
     // installation secret. It cannot create a registration for the prior UID.
@@ -120,10 +122,5 @@ export async function applyRegistration(
 export const updatePushRegistration = onCall(async (request) => {
   if (!localRuntime()) throw new HttpsError('failed-precondition', 'Registration is closed.');
   const caller = await verifiedCaller(request);
-  if (
-    request.data?.action === 'register' &&
-    !(await getFirestore().runTransaction((tx) => accepted(getFirestore(), tx, caller.uid)))
-  )
-    throw new HttpsError('permission-denied', 'Access required.');
   return applyRegistration(getFirestore(), caller.uid, request.data, caller.auth_time);
 });
