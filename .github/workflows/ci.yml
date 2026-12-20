@@ -33,10 +33,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            functions/package-lock.json
 
       - name: Install app dependencies
         run: npm ci
@@ -98,8 +94,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
 
       - name: Set up Java 21 for Firebase Emulator Suite
         uses: actions/setup-java@v4
@@ -132,8 +126,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: functions/package-lock.json
 
       - name: Install Functions dependencies
         run: npm --prefix functions ci
@@ -160,10 +152,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            functions/package-lock.json
 
       - name: Set up Java 21 for Firebase Emulator Suite
         uses: actions/setup-java@v4
@@ -230,10 +218,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            functions/package-lock.json
 
       - name: Install app dependencies
         run: npm ci
