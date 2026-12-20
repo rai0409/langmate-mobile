@@ -76,7 +76,12 @@
     "test:push-r2": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage --project demo-langmate \"node scripts/push_r2_e2e.mjs\"",
     "test:moderation": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage --project demo-langmate \"node scripts/moderation_e2e.mjs\"",
     "test:moderation-r1": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage --project demo-langmate \"node scripts/moderation_r1_e2e.mjs\"",
-    "test:operations": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage,functions --project demo-langmate \"node scripts/operations_e2e.mjs\""
+    "test:operations": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate firebase emulators:exec --only firestore,auth,storage,functions --project demo-langmate \"node scripts/operations_e2e.mjs\"",
+    "test:tq:local": "node scripts/local_operations.test.mjs && node scripts/tq01_inventory.test.mjs && node scripts/tq01_rank.test.mjs && node scripts/tq01_diagnostic.test.mjs && node scripts/tq01_reentry.test.mjs && node scripts/tq02_diagnostic.test.mjs && node scripts/tq02_chat.test.mjs && node scripts/tq02_staging.test.mjs",
+    "test:tq:unit": "npm --prefix functions run build && node scripts/tq01_access.test.mjs && node scripts/tq01_push.test.mjs",
+    "test:tq:emulator": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate node_modules/.bin/firebase emulators:exec --project demo-langmate --only firestore,auth,storage \"node scripts/tq01_events.test.mjs && node scripts/tq01_flow.test.mjs && node scripts/tq01_safety.test.mjs\"",
+    "test:tq:consent": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate node_modules/.bin/firebase emulators:exec --project demo-langmate --only firestore,auth,storage \"node scripts/tq01_consent.test.mjs && node scripts/tq02_consent.test.mjs\"",
+    "test:tq:callable": "npm --prefix functions run build && PUSH_PROVIDER=fake PAIRCHI_ENV=development GCLOUD_PROJECT=demo-langmate node_modules/.bin/firebase emulators:exec --project demo-langmate --only firestore,auth,storage,functions --inspect-functions 9237 \"node scripts/tq02_consent_callable.test.mjs\""
   },
   "private": true,
   "overrides": {

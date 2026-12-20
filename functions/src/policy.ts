@@ -13,19 +13,29 @@ export const version = policy.version;
 export const hash = createHash('sha256').update(JSON.stringify(policy)).digest('hex');
 export const receipt = (db: Firestore, uid: string) =>
   db.collection('policyReceipts').doc(uid).collection('versions').doc(version);
-export function validReceipt(d: DocumentData | undefined, uid: string) {
+function validUid(uid: string) {
+  return typeof uid === 'string' && uid.length > 0 && uid.length <= 128 && !uid.includes('/');
+}
+export function validReceipt(d: DocumentData | undefined, uid: string, readTime?: Timestamp) {
   return (
     !!d &&
+    validUid(uid) &&
     d.uid === uid &&
     d.version === version &&
     d.hash === hash &&
     d.adult === true &&
     d.acceptedAt instanceof Timestamp &&
+    d.acceptedAt.valueOf() > Timestamp.fromMillis(0).valueOf() &&
+    (!readTime || d.acceptedAt.valueOf() <= readTime.valueOf()) &&
     d.status === policy.status
   );
 }
-export async function accepted(db: Firestore, tx: Transaction, uid: string) {
-  return validReceipt((await tx.get(receipt(db, uid))).data(), uid);
+// Use the transaction's server observation time, including on SDK retries.
+export async function accepted(db: Firestore, tx: Transaction, uid: string, peer?: string) {
+  const members = peer === undefined ? [uid] : [uid, peer];
+  if (!members.every(validUid)) return false;
+  const records = await tx.getAll(...members.map((member) => receipt(db, member)));
+  return records.every((record, i) => validReceipt(record.data(), members[i], record.readTime));
 }
 export async function accept(
   db: Firestore,
@@ -43,7 +53,7 @@ export async function accept(
     throw new HttpsError('failed-precondition', 'Check the current terms and age requirement.');
   const ref = receipt(db, uid);
   const old = await tx.get(ref);
-  if (old.exists && !validReceipt(old.data(), uid))
+  if (old.exists && !validReceipt(old.data(), uid, old.readTime))
     throw new HttpsError('failed-precondition', 'Review required.');
   if (!old.exists)
     tx.create(ref, {

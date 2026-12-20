@@ -28,6 +28,8 @@ export const acknowledgeChat = onCall({ region: 'asia-northeast1' }, async (requ
     )
       throw new HttpsError('permission-denied', 'Chat unavailable.');
     const partner = members.find((id) => id !== uid);
+    if (!partner || !(await accepted(db, tx, partner)))
+      throw new HttpsError('permission-denied', 'Chat unavailable.');
     const blocks = await tx.getAll(
       db.doc(`blocks/${partner}_${uid}`),
       db.doc(`blocks/${uid}_${partner}`),

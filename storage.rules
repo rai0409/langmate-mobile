@@ -42,7 +42,9 @@ service firebase.storage {
 
     function eligible(uid) {
       let d = firestore.get(/databases/(default)/documents/policyReceipts/$(uid)/versions/ja-2026-12-14-draft1).data;
-      return d.uid == uid && d.adult == true && d.status == 'draft' && d.acceptedAt is timestamp
+      return uid is string && uid.size() > 0 && uid.size() <= 128 && !uid.matches('.*/.*')
+        && d.uid == uid && d.adult == true && d.status == 'draft' && d.acceptedAt is timestamp
+        && d.acceptedAt > timestamp.date(1970, 1, 1) && d.acceptedAt <= request.time
         && d.version == 'ja-2026-12-14-draft1' && d.hash == '9e14948e9fd0b9feef7fee5e028cb606b1c868083121df83d794e0218ab1d60c';
     }
 

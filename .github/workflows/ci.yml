@@ -76,6 +76,12 @@ jobs:
       - name: Staging deploy command unit tests
         run: npm run test:firebase-deploy-staging
 
+      - name: Local operations, inventory, ranking, diagnostics, chat and staging
+        run: npm run test:tq:local
+
+      - name: TQ isolation, consent receipt and fake push
+        run: npm run test:tq:unit
+
   firebase-rules:
     name: Firebase rules
     runs-on: ubuntu-latest
@@ -198,6 +204,15 @@ jobs:
           npm run test:operations
           node scripts/operations.test.mjs
           node scripts/moderation_ui.test.mjs
+
+      - name: TQ events, messages and safety with fake push
+        run: npm run test:tq:emulator
+
+      - name: Bilateral consent, retries and delayed effects
+        run: npm run test:tq:consent
+
+      - name: Consent with Auth, callable and direct Rules
+        run: npm run test:tq:callable
 
   web-build:
     name: Web and Functions build

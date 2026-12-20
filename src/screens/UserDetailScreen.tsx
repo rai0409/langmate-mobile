@@ -1,3 +1,4 @@
+import { getRetryLimitMessage } from '../utils/retryLimit';
 import { SafetyScreen } from './SafetyScreen';
 import { doc, collection } from 'firebase/firestore';
 import { getConfiguredDb } from '../repositories/firestoreHelpers';
@@ -176,15 +177,14 @@ export function UserDetailScreen({ route }: Props) {
         'permission-denied',
         'already-exists',
         'failed-precondition',
-      ].includes((e as { code?: string }).code ?? '');
+      ].includes((e as { code?: string })?.code ?? '');
       if (denied) pendingReport.current = null;
       notify(
         'Could not send report',
-        e instanceof Error && e.message.startsWith('Limit reached')
-          ? e.message
-          : denied
+        getRetryLimitMessage(e) ??
+          (denied
             ? 'Report rejected. Check your details.'
-            : 'Result unknown. Retry with the same details.',
+            : 'Result unknown. Retry with the same details.'),
       );
     } finally {
       setBusy(false);

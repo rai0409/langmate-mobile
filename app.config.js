@@ -17,7 +17,10 @@ module.exports = ({ config }) => {
     EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: local.messagingSenderId,
   };
   for (const [name, value] of Object.entries(pins))
-    if (process.env[name] && process.env[name] !== value)
+    if (
+      process.env[name] &&
+      (!['development', 'local'].includes(environment) || process.env[name] !== value)
+    )
       throw new Error('Unapproved public Firebase settings.');
   if (process.env.EXPO_PUBLIC_PRODUCTION_FIREBASE_PROJECT_ID)
     throw new Error('Production project registration is pending.');
@@ -45,10 +48,13 @@ module.exports = ({ config }) => {
       !['localhost', '127.0.0.1', '10.0.2.2'].includes(process.env.EXPO_PUBLIC_EMULATOR_HOST))
   )
     throw new Error('Emulator host conflicts with the build environment.');
+  const base = module.require('./app.json').expo;
   if (
+    config.ios?.bundleIdentifier !== base.ios.bundleIdentifier ||
+    config.android?.package !== base.android.package ||
     config.ios?.googleServicesFile ||
     config.android?.googleServicesFile ||
-    config.extra?.eas?.projectId !== module.require('./app.json').expo.extra.eas.projectId
+    config.extra?.eas?.projectId !== base.extra.eas.projectId
   )
     throw new Error('Unregistered native service configuration.');
   const target = environment === 'local' ? 'development' : environment;
@@ -70,7 +76,14 @@ module.exports = ({ config }) => {
   if (target && !Object.values(profiles).includes(target))
     throw new Error('Unknown app environment.');
   const suffix = target === 'production' ? '' : target === 'staging' ? '.staging' : '.dev';
-  if (process.env.EAS_PROJECT_ID || config.updates?.url || config.runtimeVersion)
+  if (
+    process.env.EAS_PROJECT_ID ||
+    config.ios?.runtimeVersion ||
+    config.android?.runtimeVersion ||
+    config.updates?.enabled ||
+    config.updates?.url ||
+    config.runtimeVersion
+  )
     throw new Error('Remote update configuration requires an approved project.');
   return {
     ...config,

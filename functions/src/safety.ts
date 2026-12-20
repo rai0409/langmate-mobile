@@ -247,6 +247,7 @@ export async function safetyOperation(db: Firestore, uid: string, d: Input) {
       db.doc('blocks/' + target + '_' + uid),
     );
     requireValid(!blocks.some((b) => b.exists), 'permission-denied');
+    requireValid(await accepted(db, tx, target), 'permission-denied');
     const time = FieldValue.serverTimestamp();
     if (!match) {
       requireValid(d.action === 'connect' || d.action === 'skip');

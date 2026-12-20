@@ -83,7 +83,7 @@ export const discoverPage = onCall({ region: 'asia-northeast1' }, async (request
           index * 6 + 6,
         );
         if (
-          !validReceipt(ack.data(), target) ||
+          !validReceipt(ack.data(), target, ack.readTime) ||
           !normal(moderation.data(), target) ||
           outgoing.exists ||
           incoming.exists ||

@@ -6,7 +6,13 @@ import renderer from 'react-test-renderer';
 import ts from 'typescript';
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const pending = new Map();
+const retryLimit = {};
+const retryCode = ts.transpileModule(readFileSync('src/utils/retryLimit.ts', 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+new Function('exports', retryCode)(retryLimit);
 const modules = {
+  '../utils/retryLimit': retryLimit,
   react: React,
   '../repositories/callSafety': {
     callSafety: (uid) => new Promise((resolve) => pending.set(uid, resolve)),

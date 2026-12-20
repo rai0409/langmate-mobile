@@ -1,5 +1,6 @@
 import { localRuntime } from './config/isolation';
 import { accountsAvailable } from './accountAccess';
+import { accepted } from './policy';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   FieldValue,
@@ -259,6 +260,14 @@ function safeOutbox(
 }
 
 async function authorized(db: Firestore, tx: Transaction, row: Outbox) {
+  return (
+    safeOutbox(row) &&
+    (await sourceAvailable(db, tx, row)) &&
+    accepted(db, tx, row.senderUid, row.recipientUid)
+  );
+}
+
+async function sourceAvailable(db: Firestore, tx: Transaction, row: Outbox) {
   if (!safeOutbox(row) || !(await accountsAvailable(db, tx, row.senderUid, row.recipientUid)))
     return false;
   const [match, message, outgoing, incoming] = await tx.getAll(
@@ -300,7 +309,7 @@ async function updateForAttempt(
           !liveLease(current.get('receiptLeaseUntil'))))
     )
       return;
-    if (safeOutbox(attempt) && !(await authorized(db, tx, attempt))) {
+    if (safeOutbox(attempt) && !(await sourceAvailable(db, tx, attempt))) {
       if (attempt.status === OUTBOX_STATUS_PROCESSING) {
         tx.update(
           ref,
@@ -314,6 +323,20 @@ async function updateForAttempt(
       } else if (attempt.status === OUTBOX_STATUS_SENT) {
         tx.update(ref, { receiptStatus: 'receipt_unknown' });
       }
+      return;
+    }
+    if (safeOutbox(attempt) && !(await accepted(db, tx, attempt.senderUid, attempt.recipientUid))) {
+      // Do not invalidate registrations. Wait for the matching outbox update
+      // to retain accepted tickets, including mixed-device responses.
+      if (!target.isEqual(ref)) return;
+      if (attempt.status === OUTBOX_STATUS_SENT) {
+        tx.update(ref, { receiptStatus: 'receipt_unknown' });
+        return;
+      }
+      const row = current.data() as Outbox;
+      if (row.deliveryPhase === 'dispatching' && Array.isArray(data.devices))
+        row.devices = data.devices;
+      tx.update(ref, stopDelivery(row, 'skipped', 'account_unavailable', true));
       return;
     }
     if (!target.isEqual(ref)) {

@@ -1,3 +1,4 @@
+import { seedCurrentConsent } from './consent_fixture.mjs';
 import { localRuntime } from '../functions/lib/config/isolation.js';
 import { createRequire } from 'node:module';
 
@@ -23,6 +24,7 @@ if (!localRuntime()) throw new Error('Synthetic data requires the isolated emula
 initializeApp({ projectId });
 
 const db = getFirestore();
+await seedCurrentConsent(db, senderUid, recipientUid);
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));

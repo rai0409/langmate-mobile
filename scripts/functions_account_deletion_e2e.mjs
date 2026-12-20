@@ -1,3 +1,4 @@
+import { seedCurrentConsent } from './consent_fixture.mjs';
 import { localRuntime } from '../functions/lib/config/isolation.js';
 import assert from 'node:assert/strict';
 import { initializeTestEnvironment, assertFails } from '@firebase/rules-unit-testing';
@@ -55,9 +56,15 @@ await db.doc(`profiles/${uid}`).set({ email: 'never-audit@example.test', display
 await db.doc(`profiles/${other}`).set({ displayName: 'Other' });
 await db.doc(`users/${uid}/pushTokens/device`).set({ token: 'secret-token', enabled: true });
 await db.doc(`users/${other}/pushTokens/device`).set({ token: 'other', enabled: true });
-await db
-  .doc('notificationOutbox/pending')
-  .set({ recipientUid: uid, status: 'processing', deliveryPhase: 'claimed' });
+await db.doc('notificationOutbox/pending').set({
+  recipientUid: uid,
+  status: 'processing',
+  deliveryPhase: 'claimed',
+  // An active claim has a lease. Missing leases are recovered as unknown by
+  // the concurrent outbox trigger (covered independently by DELIVERY-01).
+  deliveryAttemptId: 'live-claim',
+  leaseExpiresAt: new Date(now + 600_000),
+});
 const uncertainPush = db.doc('notificationOutbox/old-dispatch');
 await uncertainPush.set({
   senderUid: uid,
@@ -769,6 +776,7 @@ connectFirestoreEmulator(
 const { incrementUnreadForMessage } = await import('../functions/lib/unread.js');
 const { createMatchForMutualConnect } = await import('../functions/lib/matchCreation.js');
 const peerUid = 'b02-peer';
+await seedCurrentConsent(db, peerUid);
 const pairId = [user.uid, peerUid].sort().join('_');
 const forward = db.doc('swipes/' + user.uid + '_' + peerUid);
 const reverse = db.doc('swipes/' + peerUid + '_' + user.uid);

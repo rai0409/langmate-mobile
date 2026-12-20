@@ -111,5 +111,6 @@ export async function sendMessage(
   if (trimmed.length > MESSAGE_TEXT_MAX) {
     throw new Error(`Message text must be ${MESSAGE_TEXT_MAX} characters or fewer.`);
   }
-  await callSafety(fromUid, { kind: 'message', matchId, messageId, text: trimmed });
+  const result = await callSafety(fromUid, { kind: 'message', matchId, messageId, text: trimmed });
+  if (result !== true) throw new Error('Message delivery unconfirmed.');
 }
